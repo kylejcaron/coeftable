@@ -1146,6 +1146,7 @@ _WATERFALL_STEPS = (
         {"fmt": ct.Percent(decimals=1), "total_label": "Net"},
         {"direction": "lower_is_better"},
         {"height": 240},
+        {"order": "magnitude", "tooltip": "values"},
     ],
     ids=lambda keywords: "-".join(keywords) or "defaults",
 )
@@ -1155,6 +1156,12 @@ def test_waterfall_region_matches_emitter(keywords: dict[str, Any]):
 
     if keywords.get("start") == "level":
         keywords = {**keywords, "start": Level("Q1", 120.0, "Q2")}
+    if keywords.get("tooltip") == "values":
+        keywords = {
+            **keywords,
+            "tooltip": ct.Tooltip(),
+            "tooltip_values": [ct.TooltipValues("n", [1, 2, 3, 4])],
+        }
     steps = [Step(label, value, interval=interval) for label, value, interval in _WATERFALL_STEPS]
     (inline,) = Waterfall(steps=steps, **keywords).resolve(
         width=520, theme=DEFAULT, chrome=DEFAULT_CHROME

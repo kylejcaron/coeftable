@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from itertools import pairwise
 from numbers import Real
-from typing import Literal
+from typing import Any, Literal, NamedTuple
 
 from coeftable.errors import SpecError
-from coeftable.format import Format, Number, _formatted, _signed
+from coeftable.format import Format, Number, Percent, _formatted, _signed
 from coeftable.svg import (
     _CHAR_WIDTH_RATIO,
     _DASH_ARRAY,
@@ -17,11 +18,14 @@ from coeftable.svg import (
     _clip_label,
     _esc,
     _fade_cap,
+    _inspection_svg,
     _nice_step,
     _svg,
     _tick_anchor,
+    _tooltip_extras,
 )
 from coeftable.theme import DEFAULT, Direction, Theme
+from coeftable.tooltips import Tooltip, TooltipValues
 from coeftable.waterfall import (
     Bar,
     BarKind,
@@ -71,6 +75,22 @@ _FILL_OPACITY: dict[BarKind, float] = {
 }
 _LEVEL_KINDS: frozenset[BarKind] = frozenset({"level_start", "level_end"})
 _CLOSING_KINDS: frozenset[BarKind] = frozenset({"total", "level_end"})
+# Bars that are a change: they chain from the previous bar's end.
+_CHANGE_KINDS: frozenset[BarKind] = frozenset({"step", "residual", "fold"})
+_SHARE_FORMAT = Percent(decimals=0, signed=False, scale=100.0)
+
+
+class _Drawing(NamedTuple):
+    """A drawn waterfall before it becomes an ``<svg>``.
+
+    `rect` is the area that selects bars for inspection and `centres` each bar's centre
+    along the selection axis (y for horizontal, x for vertical).
+    """
+
+    height: int
+    body: str
+    rect: dict[str, float]
+    centres: list[float]
 
 
 def _text_width(text: str, font: float = _LABEL_FONT) -> float:
@@ -81,13 +101,18 @@ def _fit(text: str, room: float, font: float = _LABEL_FONT) -> str:
     return _clip_label(text, room + _FIT_SLACK, font)
 
 
+def _shows_level(bar: Bar, *, level: bool) -> bool:
+    """Whether a bar's value is a level, written without an explicit sign."""
+    return bar.kind in _LEVEL_KINDS or (level and bar.kind == "subtotal")
+
+
 def _value_text(bar: Bar, fmt: Format, *, level: bool, room: float) -> str:
     """Signed change for step-like bars, plain levels; judged inconclusive steps marked.
 
     The number is never clipped: when it and the ``· ns`` marker overflow `room`, the
     marker is dropped instead.
     """
-    if bar.kind in _LEVEL_KINDS or (level and bar.kind == "subtotal"):
+    if _shows_level(bar, level=level):
         return _formatted(fmt, bar.value)
     number = _signed(fmt, bar.value)
     if bar.kind == "step" and bar.role == "inconclusive" and bar.judged:
@@ -239,7 +264,7 @@ def _labels(layout: WaterfallLayout, fmt: Format, room: float) -> list[str]:
 
 def _horizontal(
     layout: WaterfallLayout, fmt: Format, theme: Theme, width: int, height: int | None
-) -> str:
+) -> _Drawing:
     bars = layout.bars
     count = len(bars)
     level = any(bar.kind == "level_start" for bar in bars)
@@ -375,7 +400,8 @@ def _horizontal(
         parts.append(f'<g class="ct-wf-break">{"".join(mark)}</g>')
 
     parts.append(_footnote(layout, theme, width, height))
-    return _svg(width, height, "".join(parts))
+    rect = {"left": label_col, "right": width - value_col, "top": 0.0, "bottom": rows_bottom}
+    return _Drawing(height, "".join(parts), rect, centres)
 
 
 def _whisker(
@@ -413,7 +439,7 @@ def _whisker(
 
 def _vertical(
     layout: WaterfallLayout, fmt: Format, theme: Theme, width: int, height: int | None
-) -> str:
+) -> _Drawing:
     bars = layout.bars
     count = len(bars)
     level = any(bar.kind == "level_start" for bar in bars)
@@ -548,7 +574,65 @@ def _vertical(
         parts.append(f'<g class="ct-wf-break">{"".join(mark)}</g>')
 
     parts.append(_footnote(layout, theme, width, height))
-    return _svg(width, height, "".join(parts))
+    rect = {"left": gutter, "right": width - 2.0, "top": 0.0, "bottom": plot_height}
+    return _Drawing(height, "".join(parts), rect, centres)
+
+
+def _tooltip_points(
+    layout: WaterfallLayout,
+    centres: Sequence[float],
+    fmt: Format,
+    extras: tuple[tuple[str, tuple[str, ...]], ...],
+) -> list[dict[str, Any]]:
+    """One inspection record per bar, in drawing order.
+
+    Change bars list their share of the total change (unless that total formats to
+    zero), the running total they reach, a fold's members and the caller's extras for
+    their `Step`; subtotal, total and level bars show their value only.
+    """
+    bars = layout.bars
+    level = any(bar.kind == "level_start" for bar in bars)
+    low, high = layout.domain
+    total = math.fsum(bar.value for bar in bars if bar.kind in _CHANGE_KINDS)
+    show_share = _formatted(fmt, abs(total)) != _formatted(fmt, 0.0)
+    points = []
+    for index, (bar, centre) in enumerate(zip(bars, centres, strict=True)):
+        plain = _shows_level(bar, level=level)
+        change = bar.kind in _CHANGE_KINDS
+        # A change bar's whisker is drawn from where it starts; report it as a change.
+        offset = bar.start if change else 0.0
+        bounds = (
+            ("Missing", "Missing")
+            if bar.interval is None
+            else tuple(
+                _formatted(fmt, value - offset) if plain else _signed(fmt, value - offset)
+                for value in bar.interval
+            )
+        )
+        rows: list[tuple[str, str]] = []
+        if change:
+            if show_share:
+                rows.append(("Share of change", _SHARE_FORMAT(bar.value / total)))
+            running = _formatted(fmt, bar.end) if level else _signed(fmt, bar.end)
+            rows.append(("Running total", running))
+            rows.extend((label, _signed(fmt, value)) for label, value in bar.members)
+            if bar.source_index is not None:
+                rows.extend((label, values[bar.source_index]) for label, values in extras)
+        a, b = sorted((bar.start, bar.end))
+        points.append(
+            {
+                "x": index,
+                "px": centre,
+                "py": None,
+                "x_text": bar.label,
+                "value_text": _value_text(bar, fmt, level=level, room=math.inf),
+                "lower_text": bounds[0],
+                "upper_text": bounds[1],
+                "status": "above" if b > high else "below" if a < low else "value",
+                "extras": rows,
+            }
+        )
+    return points
 
 
 def render_waterfall(
@@ -559,6 +643,8 @@ def render_waterfall(
     theme: Theme,
     width: int,
     height: int | None,
+    tooltip: Tooltip | None = None,
+    tooltip_values: Sequence[TooltipValues] = (),
 ) -> str:
     """Draw a positioned waterfall as an ``<svg>``.
 
@@ -577,6 +663,10 @@ def render_waterfall(
         Root width in pixels; nothing draws outside it.
     height
         Root height in pixels, or None to derive it from the bar count.
+    tooltip
+        Attach bar inspection, selected along y (horizontal) or x (vertical).
+    tooltip_values
+        Extra measures aligned to the caller's `Step` entries; requires `tooltip`.
 
     Returns
     -------
@@ -586,12 +676,39 @@ def render_waterfall(
     Raises
     ------
     SpecError
-        When `width` or `height` leaves no room to draw.
+        When `width` or `height` leaves no room to draw, or `tooltip_values` come
+        without `tooltip` or do not align with the steps.
     """
     if isinstance(width, bool) or not isinstance(width, int) or width < 1:
         raise SpecError("width must be a positive int")
+    # Every caller `Step` is a step bar or a member of the fold.
+    steps = sum(
+        len(bar.members) if bar.kind == "fold" else int(bar.kind == "step") for bar in layout.bars
+    )
+    extras = _tooltip_extras(tooltip, tooltip_values, size=steps)
     draw = _horizontal if orientation == "horizontal" else _vertical
-    return draw(layout, fmt, theme, width, height)
+    drawing = draw(layout, fmt, theme, width, height)
+    if tooltip is None:
+        return _svg(width, drawing.height, drawing.body)
+    return _inspection_svg(
+        width,
+        drawing.height,
+        drawing.body,
+        kind="sparkline",
+        rect=drawing.rect,
+        traces=[
+            {
+                "label": "",
+                "color": theme.text,
+                "points": _tooltip_points(
+                    layout, drawing.centres, fmt if tooltip.fmt is None else tooltip.fmt, extras
+                ),
+            }
+        ],
+        theme=theme,
+        tooltip=replace(tooltip, x_label=""),
+        axis="y" if orientation == "horizontal" else "x",
+    )
 
 
 def _emitter_layout(
@@ -663,6 +780,8 @@ def waterfall(
     theme: Theme = DEFAULT,
     width: int = 560,
     height: int | None = None,
+    tooltip: Tooltip | None = None,
+    tooltip_values: Sequence[TooltipValues] = (),
 ) -> str:
     """Render a waterfall: each step a floating bar from the running total, then the total.
 
@@ -707,6 +826,13 @@ def waterfall(
         Root width in pixels.
     height
         Root height in pixels; derived from the bar count when None.
+    tooltip
+        Attach bar inspection (activate it with `coeftable.interactive_html`): each
+        bar's value and interval, a change's share of the total and the running total,
+        a fold's members, and `tooltip_values`.
+    tooltip_values
+        Extra measures, one value per `Step` in input order; they stay with their step
+        through ordering. Requires `tooltip`.
 
     Returns
     -------
@@ -736,5 +862,12 @@ def waterfall(
         height=height,
     )
     return render_waterfall(
-        layout, orientation=orientation, fmt=fmt, theme=theme, width=width, height=height
+        layout,
+        orientation=orientation,
+        fmt=fmt,
+        theme=theme,
+        width=width,
+        height=height,
+        tooltip=tooltip,
+        tooltip_values=tooltip_values,
     )

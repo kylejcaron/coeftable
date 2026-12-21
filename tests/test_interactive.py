@@ -4,7 +4,7 @@ import pytest
 
 from coeftable import Tooltip, TooltipValues, interactive_html
 from coeftable.errors import SpecError
-from coeftable.plots import Trace, forest_bar, sparkline_bar, sparkline_multi
+from coeftable.plots import Step, Trace, forest_bar, sparkline_bar, sparkline_multi, waterfall
 from coeftable.theme import DEFAULT
 
 
@@ -534,3 +534,51 @@ def test_reparented_plot_becomes_passive_and_dismisses_retained_touch_inspector(
     assert page.locator("#passive svg").is_visible()
     assert page.locator("#passive .ct-tooltip-target").count() == 0
     assert page.locator(".ct-tooltip-panel").is_hidden()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_waterfall_selection_along_each_axis(page, orientation):
+    steps = [
+        Step("Traffic", 5.2),
+        Step("Conversion rate", 4.1),
+        Step("Avg order value", -1.6),
+        Step("Returns", 0.4),
+    ]
+    svg = waterfall(
+        steps,
+        orientation=orientation,
+        max_steps=2,
+        tooltip=Tooltip(),
+        tooltip_values=[TooltipValues("n", [10, 20, 30, 40])],
+    )
+    page.set_content(interactive_html(svg))
+    point = page.locator("svg[data-ct-tooltip]").evaluate(
+        """svg => {
+        const p = JSON.parse(svg.dataset.ctTooltip), r = p.rect;
+        const third = p.traces[0].points[2].px;
+        const local = p.axis === 'y'
+            ? new DOMPoint((r.left + r.right) / 2, third)
+            : new DOMPoint(third, (r.top + r.bottom) / 2);
+        const q = local.matrixTransform(svg.getScreenCTM());
+        return {x: q.x, y: q.y};
+    }"""
+    )
+    page.mouse.move(point["x"], point["y"])
+    text = _text(page)
+    heading = page.locator(".ct-tooltip-x")
+    assert heading.inner_text() == "2 others"
+    assert "Avg order value: -1.60" in text and "Returns: +0.40" in text
+    assert "n:" not in text and "Interval" not in text
+    assert page.locator(".ct-tooltip-highlight").count() == 0
+    guide = page.locator(".ct-tooltip-guide")
+    along = ("y1", "y2") if orientation == "horizontal" else ("x1", "x2")
+    assert guide.get_attribute(along[0]) == guide.get_attribute(along[1])
+    page.locator(".ct-tooltip-target").focus()
+    page.keyboard.press("Home")
+    assert heading.inner_text() == "Traffic"
+    assert "n: 10" in _text(page)
+    page.keyboard.press("ArrowRight")
+    assert heading.inner_text() == "Conversion rate"
+    page.keyboard.press("End")
+    assert heading.inner_text() == "Total change"

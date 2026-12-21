@@ -1,9 +1,11 @@
 """Rendering tests for waterfall plots."""
 
+import json
 from xml.etree import ElementTree as ET
 
 import pytest
 
+from coeftable import Tooltip, TooltipValues
 from coeftable.errors import SpecError
 from coeftable.format import Number
 from coeftable.plots import Level, Step, waterfall
@@ -197,3 +199,107 @@ def test_fold_label_shows_gross_split_when_it_fits():
 def test_explicit_height(orientation):
     root = _root(waterfall(USER_PATH, orientation=orientation, height=300))
     assert root.get("height") == "300"
+
+
+def _payload(svg: str) -> dict:
+    return json.loads(_root(svg).attrib["data-ct-tooltip"])
+
+
+@pytest.mark.parametrize(
+    ("orientation", "axis"),
+    [("horizontal", "y"), ("vertical", "x")],
+    ids=["horizontal", "vertical"],
+)
+def test_tooltip_payload(orientation, axis):
+    steps = [
+        Step("Traffic", 5.2),
+        Step("Conversion rate", 4.1, interval=(2.9, 5.3)),
+        Step("Avg order value", -1.6, interval=(-3.0, 0.2)),
+    ]
+    assert "data-ct-tooltip" not in waterfall(steps, orientation=orientation, fmt=FMT)
+    payload = _payload(waterfall(steps, orientation=orientation, fmt=FMT, tooltip=Tooltip()))
+    assert (payload["kind"], payload["axis"], payload["labels"]["x"]) == ("sparkline", axis, "")
+    (trace,) = payload["traces"]
+    points = trace["points"]
+    labels = ["Traffic", "Conversion rate", "Avg order value", "Total change"]
+    assert [point["x_text"] for point in points] == labels
+    assert [point["x"] for point in points] == [0, 1, 2, 3]
+    assert all(point["py"] is None for point in points)
+    centres = [point["px"] for point in points]
+    assert centres == sorted(set(centres))
+    assert [point["value_text"] for point in points] == ["+5.2", "+4.1", "-1.6 · ns", "+7.7"]
+    assert [point["status"] for point in points] == ["value"] * 4
+    assert (points[0]["lower_text"], points[0]["upper_text"]) == ("Missing", "Missing")
+    assert (points[1]["lower_text"], points[1]["upper_text"]) == ("+2.9", "+5.3")
+    assert points[1]["extras"] == [["Share of change", "53%"], ["Running total", "+9.3"]]
+    assert points[3]["extras"] == []
+
+    clipped = _payload(
+        waterfall(steps, orientation=orientation, fmt=FMT, domain=(-2, 6), tooltip=Tooltip())
+    )
+    statuses = [point["status"] for point in clipped["traces"][0]["points"]]
+    assert statuses == ["value", "above", "above", "above"]
+    below = _payload(
+        waterfall([Step("Drop", -5.0)], orientation=orientation, domain=(-2, 2), tooltip=Tooltip())
+    )
+    assert [point["status"] for point in below["traces"][0]["points"]] == ["below", "below"]
+
+    balanced = _payload(
+        waterfall(
+            [Step("Up", 1.0), Step("Down", -1.0)],
+            orientation=orientation,
+            fmt=FMT,
+            tooltip=Tooltip(),
+        )
+    )
+    for point in balanced["traces"][0]["points"]:
+        assert "Share of change" not in dict(point["extras"])
+
+
+def test_tooltip_extras_follow_sorting():
+    steps = [Step("A", 1.0), Step("B", -3.0), Step("C", 2.0)]
+    payload = _payload(
+        waterfall(
+            steps,
+            order="magnitude",
+            fmt=FMT,
+            tooltip=Tooltip(),
+            tooltip_values=[TooltipValues("n", [10, 20, 30])],
+        )
+    )
+    points = payload["traces"][0]["points"]
+    assert [point["x_text"] for point in points] == ["B", "C", "A", "Total change"]
+    assert [dict(point["extras"]).get("n") for point in points] == ["20", "30", "10", None]
+
+
+def test_fold_tooltip_lists_members():
+    steps = [Step("A", 5.0), Step("B", 3.0), Step("C", 1.0), Step("D", -0.5)]
+    payload = _payload(
+        waterfall(
+            steps,
+            max_steps=2,
+            fmt=FMT,
+            tooltip=Tooltip(),
+            tooltip_values=[TooltipValues("n", [10, 20, 30, 40])],
+        )
+    )
+    fold = payload["traces"][0]["points"][2]
+    assert fold["x_text"] == "2 others"
+    assert fold["extras"] == [
+        ["Share of change", "6%"],
+        ["Running total", "+8.5"],
+        ["C", "+1.0"],
+        ["D", "-0.5"],
+    ]
+
+
+def test_tooltip_values_without_tooltip_raises():
+    from coeftable.cards import Waterfall
+
+    extras = [TooltipValues("n", [10, 20, 30])]
+    with pytest.raises(SpecError, match="tooltip"):
+        waterfall(USER_PATH, tooltip_values=extras)
+    with pytest.raises(SpecError, match="Tooltip"):
+        Waterfall(steps=USER_PATH, tooltip_values=extras)
+    with pytest.raises(SpecError, match="expected 3"):
+        waterfall(USER_PATH, tooltip=Tooltip(), tooltip_values=[TooltipValues("n", [1, 2])])

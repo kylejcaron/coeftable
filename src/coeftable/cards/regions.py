@@ -773,7 +773,8 @@ class Waterfall(Region):
     Takes the keywords of `coeftable.plots.waterfall` except ``theme`` and ``width``,
     which the card supplies, and renders exactly what it renders. Invalid entries
     raise here, before the card is built. ``observed_total`` is a single number;
-    per-draw observed totals are not accepted.
+    per-draw observed totals are not accepted. ``tooltip_values`` holds one value per
+    `Step` and requires ``tooltip``.
     """
 
     steps: Sequence[Step | Subtotal]
@@ -791,6 +792,8 @@ class Waterfall(Region):
     direction: Direction = "higher_is_better"
     domain: tuple[float, float] | None = None
     height: int | None = None
+    tooltip: Tooltip | None = None
+    tooltip_values: Sequence[TooltipValues] = ()
     _layout: WaterfallLayout = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -814,6 +817,10 @@ class Waterfall(Region):
             height=self.height,
         )
         _set(self, "_layout", layout)
+        extras = _canonical(self.tooltip_values, name="Waterfall.tooltip_values")
+        _set(self, "tooltip_values", extras)
+        steps = sum(isinstance(entry, Step) for entry in self.steps)
+        _validate_plot_tooltip(self.tooltip, self.tooltip_values, size=steps)
         for name in ("total_interval", "domain"):
             value = getattr(self, name)
             if value is not None:
@@ -829,6 +836,8 @@ class Waterfall(Region):
             theme=theme,
             width=width,
             height=self.height,
+            tooltip=_resolved_tooltip(self.tooltip, self.fmt),
+            tooltip_values=self.tooltip_values,
         )
         return (InlineSvg(svg, width=width, height=_svg_height(svg, name="Waterfall")),)
 

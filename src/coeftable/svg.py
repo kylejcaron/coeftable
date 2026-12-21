@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import pairwise
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
 from coeftable.dotplots import DotLayout, DotValues, layout_dots, prepare_dots
@@ -392,11 +392,16 @@ def _inspection_svg(
     traces: list[dict[str, Any]],
     theme: Theme,
     tooltip: Tooltip,
+    axis: Literal["x", "y"] | None = None,
 ) -> str:
-    """Attach escaped payload v1 without altering existing drawing geometry."""
+    """Attach escaped payload v1 without altering existing drawing geometry.
+
+    `axis` names the coordinate selection follows; it is emitted only when set, so
+    payloads that select along x by default stay unchanged.
+    """
     if rect["right"] <= rect["left"] or rect["bottom"] <= rect["top"]:
         raise SpecError("Enabled plot tooltip requires positive usable dimensions.")
-    payload = {
+    payload: dict[str, Any] = {
         "version": 1,
         "kind": kind,
         "rect": rect,
@@ -404,6 +409,8 @@ def _inspection_svg(
         "labels": {"value": tooltip.value_label, "x": tooltip.x_label},
         "traces": traces,
     }
+    if axis is not None:
+        payload["axis"] = axis
     attribute = html.escape(
         json.dumps(payload, allow_nan=False, separators=(",", ":")), quote=True
     )
