@@ -565,6 +565,9 @@ def layout_waterfall(
     final_draws = None
     if observed_total is not None:
         observed = _observed(observed_total, size)
+        if not isinstance(observed_total, Real):
+            # Per-draw observed totals are the total's draws even when the gap is hidden.
+            final_draws = observed
         steps_sum = _sum(part.draws for part in sequence if isinstance(part, _Part))
         gap = tuple(o - s for o, s in zip(observed, steps_sum, strict=True))
         if fmt(abs(fmean(gap))) != fmt(0.0):
@@ -600,7 +603,7 @@ def layout_waterfall(
     if base:
         bars = [replace(bar, start=base) if bar.kind in _BASED else bar for bar in bars]
 
-    if count is None and total_interval is None and not any(s.interval for s in steps):
+    if all(bar.interval is None for bar in bars):
         label = None
     elif ci_label is not None:
         label = ci_label

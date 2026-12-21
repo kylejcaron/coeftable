@@ -189,6 +189,14 @@ def test_supplied_intervals():
 
     assert layout_waterfall(_steps(5.2), fmt=FMT).ci_label is None
 
+    folded_away = layout_waterfall(
+        [Step("a", 5.0), Step("b", 4.0), Step("c", 0.1, interval=(0, 0.2)), Step("d", 0.2)],
+        fmt=FMT,
+        max_steps=2,
+    )
+    assert all(bar.interval is None for bar in folded_away.bars)
+    assert folded_away.ci_label is None
+
 
 def test_draws():
     draws = [[1.0, 2.0, 6.0], [0.5, -1.0, 3.0], [-2.0, -1.5, 0.5]]
@@ -225,6 +233,16 @@ def test_draws():
     assert residual.interval[1] > residual.interval[0]
     assert _of(observed, "total")[0].interval == (9.0, 9.0)
 
+    # Per-draw observed totals whose mean gap formats as zero: no residual bar, but the
+    # total still carries the observed draws, not the step sums [3, 4, 8].
+    per_draw = layout_waterfall(
+        [Step("a", samples=[1, 2, 3]), Step("b", samples=[2, 2, 5])],
+        fmt=FMT,
+        observed_total=[2, 5, 8],
+    )
+    assert not _of(per_draw, "residual")
+    assert _of(per_draw, "total")[0].interval == (2, 8)
+
 
 def test_tiny_draws():
     one = layout_waterfall([Step("a", samples=[2.0]), Step("b", samples=[-1.0])], fmt=FMT)
@@ -236,57 +254,73 @@ def test_tiny_draws():
 
 
 @pytest.mark.parametrize(
-    "build",
+    ("build", "match"),
     [
-        pytest.param(lambda: layout_waterfall([], fmt=FMT), id="no-steps"),
-        pytest.param(lambda: layout_waterfall([Subtotal("x")], fmt=FMT), id="only-subtotal"),
-        pytest.param(lambda: Step("a", math.nan), id="nan-value"),
-        pytest.param(lambda: Step("a", 1.0, interval=(2.0, 1.0)), id="reversed-interval"),
-        pytest.param(lambda: Step("a", 1.0, samples=[1.0]), id="value-and-samples"),
-        pytest.param(lambda: Step("a"), id="neither"),
-        pytest.param(lambda: Step("a", samples=[1.0, math.inf]), id="nonfinite-draw"),
+        pytest.param(lambda: layout_waterfall([], fmt=FMT), "entries", id="no-steps"),
         pytest.param(
-            lambda: Step("a", samples=[1.0], interval=(0.0, 2.0)), id="interval-with-samples"
+            lambda: layout_waterfall([Subtotal("x")], fmt=FMT), "entries", id="only-subtotal"
+        ),
+        pytest.param(lambda: Step("a", math.nan), "value", id="nan-value"),
+        pytest.param(
+            lambda: Step("a", 1.0, interval=(2.0, 1.0)), "interval", id="reversed-interval"
+        ),
+        pytest.param(
+            lambda: Step("a", 1.0, samples=[1.0]), "value or samples", id="value-and-samples"
+        ),
+        pytest.param(lambda: Step("a"), "value or samples", id="neither"),
+        pytest.param(lambda: Step("a", samples=[1.0, math.inf]), "samples", id="nonfinite-draw"),
+        pytest.param(
+            lambda: Step("a", samples=[1.0], interval=(0.0, 2.0)),
+            "interval",
+            id="interval-with-samples",
         ),
         pytest.param(
             lambda: layout_waterfall(
                 [Step("a", 1.0, interval=(0.0, 2.0)), Step("b", samples=[1.0, 2.0])], fmt=FMT
             ),
+            "intervals and samples",
             id="intervals-and-samples",
         ),
         pytest.param(
             lambda: layout_waterfall(
                 [Step("a", samples=[1.0, 2.0]), Step("b", samples=[1.0])], fmt=FMT
             ),
+            "samples",
             id="unequal-draws",
         ),
         pytest.param(
             lambda: layout_waterfall(
                 [Step("a", samples=[1.0, 2.0])], fmt=FMT, total_interval=(0.0, 3.0)
             ),
+            "total_interval",
             id="total-interval-with-samples",
         ),
-        pytest.param(lambda: layout_waterfall(_steps(1.0), fmt=FMT, ci=0), id="ci-zero"),
-        pytest.param(lambda: layout_waterfall(_steps(1.0), fmt=FMT, ci=1), id="ci-one"),
-        pytest.param(lambda: layout_waterfall(_steps(1.0), fmt=FMT, max_steps=0), id="max-0"),
+        pytest.param(lambda: layout_waterfall(_steps(1.0), fmt=FMT, ci=0), "^ci ", id="ci-zero"),
+        pytest.param(lambda: layout_waterfall(_steps(1.0), fmt=FMT, ci=1), "^ci ", id="ci-one"),
+        pytest.param(
+            lambda: layout_waterfall(_steps(1.0), fmt=FMT, max_steps=0), "max_steps", id="max-0"
+        ),
         pytest.param(
             lambda: layout_waterfall(
                 [Step("a", 1.0), Subtotal("s"), Step("b", 1.0)], fmt=FMT, order="magnitude"
             ),
+            "order",
             id="magnitude-with-subtotal",
         ),
         pytest.param(
             lambda: layout_waterfall(
                 [Step("a", 1.0), Subtotal("s"), Step("b", 1.0)], fmt=FMT, max_steps=1
             ),
+            "max_steps",
             id="fold-with-subtotal",
         ),
         pytest.param(
             lambda: layout_waterfall([Step("a", 1.0), Subtotal("s")], fmt=FMT),
+            "entries",
             id="subtotal-last",
         ),
     ],
 )
-def test_validation(build):
-    with pytest.raises(SpecError):
+def test_validation(build, match):
+    with pytest.raises(SpecError, match=match):
         build()
