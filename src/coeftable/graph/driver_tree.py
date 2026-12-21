@@ -1,12 +1,13 @@
-"""``DriverTree``: the composition root assembling every R4 cluster.
+"""``DriverTree``: a composition root assembling every R4 cluster.
 
 This and ``waterfall.py`` (``DriverWaterfall``, which draws one of these
 decompositions as a waterfall card from the helpers below) are the graph
 package's composition roots: the modules allowed to import their siblings
 freely. Honesty statistics (``honesty.py``), timeline fan-out
 (``timeline.py``), breakout switching (``breakout.py``), and the report
-composite (``report.py``) stay mutually independent -- ``DriverTree`` is
-where their outputs meet, and nowhere else. Everything it does is glue over
+composite (``report.py``) stay mutually independent -- ``DriverTree`` and
+``DriverWaterfall`` are where their outputs meet, and nowhere else.
+``DriverTree`` is glue over
 already-public primitives: it derives a topology from ``breakouts``, applies
 the honesty thresholds from ``coeftable.graph.honesty`` per decomposition,
 formats one wire per real parent/child edge, lays every card out with the
