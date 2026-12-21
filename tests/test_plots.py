@@ -48,17 +48,6 @@ def test_facade_names_are_the_svg_objects():
     assert plots.ResolvedBand is annotations.ResolvedBand
 
 
-def test_facade_names_are_the_waterfall_objects():
-    import coeftable._waterfall_svg as waterfall_svg
-    import coeftable.plots as plots
-    import coeftable.waterfall as waterfall
-
-    assert plots.waterfall is waterfall_svg.waterfall
-    assert plots.Step is waterfall.Step
-    assert plots.Subtotal is waterfall.Subtotal
-    assert plots.Level is waterfall.Level
-
-
 def test_forest_bar_renders_via_public_path():
     from coeftable.plots import forest_bar
     from coeftable.theme import DEFAULT

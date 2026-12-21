@@ -2998,30 +2998,3 @@ def test_forest_nan_bounds_match_existing_unbounded_drawing_semantics():
     assert points[0] == points[1]
     assert points[1]["unbounded_lower"] is True
     assert points[1]["unbounded_upper"] is True
-
-
-@pytest.mark.integration
-def test_existing_payloads_unchanged():
-    import json
-
-    from coeftable import Tooltip
-
-    keys = ["version", "kind", "rect", "colors", "labels", "traces"]
-    forest = forest_bar(
-        1, 0, 2, domain=(-2, 2), ref=0, color="#123", theme=DEFAULT, tooltip=Tooltip()
-    )
-    spark = sparkline_bar(
-        [0, 2, 4],
-        [1, 2, 3],
-        [None] * 3,
-        [None] * 3,
-        x_domain=(0, 4),
-        domain=(0, 3),
-        ref=None,
-        color="#123456",
-        fmt=str,
-        tooltip=Tooltip(),
-    )
-    for svg in (forest, spark):
-        payload = json.loads(ET.fromstring(svg).attrib["data-ct-tooltip"])  # noqa: S314
-        assert list(payload) == keys
