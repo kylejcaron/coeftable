@@ -8,10 +8,22 @@ nox.options.reuse_existing_virtualenvs = True
 PYTHON_VERSIONS = ["3.12", "3.13", "3.14"]
 
 
+def install_locked(session):
+    """Install the project and its dev extra at the versions pinned in uv.lock."""
+    session.run_install(
+        "uv",
+        "sync",
+        "--locked",
+        "--extra=dev",
+        f"--python={session.virtualenv.location}",
+        env={"UV_PROJECT_ENVIRONMENT": session.virtualenv.location},
+    )
+
+
 @nox.session(python=PYTHON_VERSIONS)
 def tests(session):
     """Run the test suite against every supported Python version."""
-    session.install("-e", ".[dev]")
+    install_locked(session)
     session.run("pytest")
 
 
@@ -26,5 +38,5 @@ def lint(session):
 @nox.session(python="3.12")
 def typecheck(session):
     """Run the static type checker."""
-    session.install("-e", ".[dev]")
+    install_locked(session)
     session.run("ty", "check", "src", "tests")
