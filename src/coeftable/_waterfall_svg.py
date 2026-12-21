@@ -158,18 +158,28 @@ def _multiples(domain: tuple[float, float], step: float) -> list[float]:
     return [round(index * step, digits) + 0.0 for index in range(first, last + 1)]
 
 
+type _TickBox = Callable[[float, str], tuple[float, float]]
+
+
+def _apart(ticks: list[tuple[float, str]], box: _TickBox) -> bool:
+    """Whether the ticks' labels, where they are drawn, keep a gap between neighbours."""
+    spans = sorted(box(value, text) for value, text in ticks)
+    return all(end + _MIN_LABEL_GAP <= start for (_, end), (start, _) in pairwise(spans))
+
+
 def _ticks(
     domain: tuple[float, float],
     span: float,
     fmt: Format,
     room: Callable[[list[str]], float],
-    extent: Callable[[str], float],
+    box: _TickBox,
+    whole: Callable[[str], bool] = lambda _text: True,
 ) -> list[tuple[float, str]]:
     """Ticks at `_nice_step` multiples, thinned until neighbouring labels fit and differ.
 
-    `room` is the spacing evenly placed labels need; `extent` is one label's size along
-    the axis, infinite when it cannot be drawn. When even spacing leaves one tick, two
-    are labelled if any pair fits: see `_tick_floor`.
+    `room` is the spacing evenly placed labels need, and `box` the pixel span a tick's
+    label covers along the axis where it is drawn. When even spacing leaves fewer than
+    two labels that fit, two are labelled if any pair fits: see `_tick_floor`.
     """
     low, high = domain
     ticks: list[tuple[float, str]] = []
@@ -178,32 +188,34 @@ def _ticks(
         if step <= 0:
             return []
         ticks = [(value, _formatted(fmt, value)) for value in _multiples(domain, step)]
+        if len(ticks) < 2:
+            return _tick_floor(domain, fmt, box, whole) or ticks
         texts = [text for _, text in ticks]
         distinct = all(a != b for a, b in pairwise(texts))
-        if len(ticks) < 2 or (distinct and step * span / (high - low) >= room(texts)):
-            break
-    else:
-        # Even the sparsest ticks collide or repeat: keep only the first tick of each label.
-        ticks = [
-            tick for index, tick in enumerate(ticks) if not index or tick[1] != ticks[index - 1][1]
-        ]
-    if len(ticks) < 2:
-        return _tick_floor(domain, span, fmt, extent) or ticks
-    return ticks
+        spaced = step * span / (high - low) >= room(texts)
+        if distinct and spaced and _apart(ticks, box):
+            return ticks
+    # Even the sparsest ticks collide or repeat: keep only the first tick of each label,
+    # unless those still collide.
+    ticks = [
+        tick for index, tick in enumerate(ticks) if not index or tick[1] != ticks[index - 1][1]
+    ]
+    if len(ticks) >= 2 and _apart(ticks, box):
+        return ticks
+    return _tick_floor(domain, fmt, box, whole) or [min(ticks, key=lambda tick: abs(tick[0]))]
 
 
 def _tick_floor(
-    domain: tuple[float, float], span: float, fmt: Format, extent: Callable[[str], float]
+    domain: tuple[float, float], fmt: Format, box: _TickBox, whole: Callable[[str], bool]
 ) -> list[tuple[float, str]]:
     """Two ticks giving the axis a scale: 0 and the nice tick farthest from it.
 
     Without 0 in the domain, the multiple nearest 0 stands in for it. When no such pair
     fits, the two outermost nice ticks are labelled instead. Nice steps are tried
-    coarsest first; the first pair whose labels differ and fit apart wins. Empty when
-    no pair fits.
+    coarsest first; the first pair whose labels are whole, differ and stay apart where
+    they are drawn wins. Empty when no pair fits.
     """
     low, high = domain
-    scale = span / (high - low)
     steps = {_nice_step(low, high, target) for target in range(1, 9)}
     multiples = [
         values
@@ -213,10 +225,10 @@ def _tick_floor(
     pairs = [(min(values, key=abs), max(values, key=abs)) for values in multiples]
     pairs += [(values[0], values[-1]) for values in multiples]
     for pair in pairs:
-        (a, a_text), (b, b_text) = ((value, _formatted(fmt, value)) for value in sorted(pair))
-        needed = (extent(a_text) + extent(b_text)) / 2 + _MIN_LABEL_GAP
-        if a_text != b_text and (b - a) * scale >= needed:
-            return [(a, a_text), (b, b_text)]
+        ticks = [(value, _formatted(fmt, value)) for value in sorted(pair)]
+        (_, a_text), (_, b_text) = ticks
+        if a_text != b_text and whole(a_text) and whole(b_text) and _apart(ticks, box):
+            return ticks
     return []
 
 
@@ -418,12 +430,19 @@ def _horizontal(
         f'x2="{project(high):.2f}" y2="{axis_y:.2f}" stroke="{_attr(theme.axis)}" '
         f'stroke-width="0.75"/>'
     )
+
+    def box(value: float, text: str) -> tuple[float, float]:
+        x, size = project(value), _text_width(text, _TICK_FONT)
+        anchor = _tick_anchor(x, text, width, _TICK_FONT)
+        start = {"start": x, "middle": x - size / 2, "end": x - size}[anchor]
+        return start, start + size
+
     ticks = _ticks(
         domain,
         right - left,
         fmt,
         lambda texts: max(_text_width(text, _TICK_FONT) for text in texts) + 6,
-        lambda text: _text_width(text, _TICK_FONT),
+        box,
     )
     for tick, text in ticks:
         x = project(tick)
@@ -512,12 +531,22 @@ def _vertical(
     # Tick labels stay whole within a quarter of the width: keep every k-th tick until
     # they fit, down to the two end ticks.
     tick_room = width / 4 - _COLUMN_GAP
+    needed = max(_text_width(_value_text(bar, fmt, level=level, room=0.0)) for bar in bars)
 
-    def extent(text: str) -> float:
-        whole = _text_width(text, _TICK_FONT) <= tick_room + _FIT_SLACK
-        return _TICK_FONT if whole else math.inf
+    def whole(text: str) -> bool:
+        """Whether a tick label fits its gutter and leaves the columns room for values."""
+        size = _text_width(text, _TICK_FONT)
+        column = (width - size - _COLUMN_GAP - 2) / count
+        return size <= tick_room + _FIT_SLACK and needed <= column - 4 + _FIT_SLACK
 
-    ticks = _ticks(domain, bottom - top, fmt, lambda _texts: _TICK_FONT + 4, extent)
+    ticks = _ticks(
+        domain,
+        bottom - top,
+        fmt,
+        lambda _texts: _TICK_FONT + 4,
+        lambda value, _text: (project(value) - _TICK_FONT / 2, project(value) + _TICK_FONT / 2),
+        whole,
+    )
 
     def widest(kept: list[tuple[float, str]]) -> float:
         return max((_text_width(text, _TICK_FONT) for _, text in kept), default=0.0)
@@ -536,7 +565,6 @@ def _vertical(
     column = (width - gutter - 2) / count
     # Whole values must fit their columns; narrow containers take the horizontal layout.
     value_room = column - 4
-    needed = max(_text_width(_value_text(bar, fmt, level=level, room=0.0)) for bar in bars)
     if needed > value_room + _FIT_SLACK:
         raise SpecError(
             f"width ({width}) is too narrow for whole values ({needed:.0f} px) in {count} "

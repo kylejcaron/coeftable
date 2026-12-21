@@ -1,6 +1,7 @@
 """Rendering tests for waterfall plots."""
 
 import json
+from itertools import pairwise
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -41,6 +42,25 @@ def _classed(root: ET.Element, name: str) -> list[ET.Element]:
 
 def _texts(root: ET.Element) -> list[str]:
     return ["".join(el.itertext()) for el in root.iter() if el.tag.endswith("}text")]
+
+
+def _tick_labels(root: ET.Element) -> list[ET.Element]:
+    return [el for el in root.iter() if el.tag.endswith("}text") and el.get("font-size") == "9"]
+
+
+def _apart_on_canvas(ticks: list[ET.Element], width: int) -> bool:
+    """Whether horizontal tick labels, as anchored, stay apart and inside the canvas."""
+    boxes = []
+    for el in ticks:
+        x, text_width = float(el.attrib["x"]), _text_width("".join(el.itertext()), 9.0)
+        left = {"start": x, "middle": x - text_width / 2, "end": x - text_width}
+        boxes.append((left[el.attrib["text-anchor"]], text_width))
+    boxes.sort()
+    return (
+        boxes[0][0] >= 0
+        and boxes[-1][0] + boxes[-1][1] <= width
+        and all(a + a_width < b for (a, a_width), (b, _) in pairwise(boxes))
+    )
 
 
 @pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
@@ -234,16 +254,30 @@ def test_narrow_axis_labels_two_ticks(domain, labels):
     # fits only one label there, so 0 and a far tick are labelled instead, or both ends
     # when 0 sits too close to every far tick.
     fmt = Number(decimals=1, suffix=" pp")
-    root = _root(waterfall(USER_PATH, fmt=fmt, domain=domain, width=222))
-    ticks = [el for el in root.iter() if el.tag.endswith("}text") and el.get("font-size") == "9"]
+    ticks = _tick_labels(_root(waterfall(USER_PATH, fmt=fmt, domain=domain, width=222)))
     assert ["".join(el.itertext()) for el in ticks] == labels
-    boxes = []
-    for el in ticks:
-        x, text_width = float(el.attrib["x"]), _text_width("".join(el.itertext()), 9.0)
-        left = {"start": x, "middle": x - text_width / 2, "end": x - text_width}
-        boxes.append((left[el.attrib["text-anchor"]], text_width))
-    (near_left, near_width), (far_left, far_width) = boxes
-    assert 0 <= near_left and near_left + near_width < far_left and far_left + far_width <= 222
+    assert _apart_on_canvas(ticks, 222)
+
+
+def test_edge_tick_labels_anchored_inward_stay_apart():
+    # A one-letter label column puts the axis 19 px from the edge: "-1,000.0 pp" anchors
+    # inward from there, so its box reaches 30 px further toward the next label.
+    steps = [Step("a", 900.0), Step("b", -700.0)]
+    fmt = Number(decimals=1, suffix=" pp")
+    svg = waterfall(steps, fmt=fmt, domain=(-1000, 1000), total_label="T", width=150)
+    assert _apart_on_canvas(_tick_labels(_root(svg)), 150)
+
+
+@pytest.mark.parametrize(("width", "labels"), [(240, ["$0", "$300,000"]), (200, ["$0"])])
+def test_short_vertical_axis_labels_two_ticks_when_both_fit(width, labels):
+    # A 20 px value axis fits one evenly spaced tick. "$300,000" needs 43 px: it fits a
+    # quarter of 240 px beside the gap but not of 200 px, which keeps the lone "$0".
+    steps = [Step("Price", 150_000.0)]
+    domain = (-100_000, 300_000)
+    svg = waterfall(
+        steps, fmt=DOLLARS, domain=domain, orientation="vertical", width=width, height=78
+    )
+    assert ["".join(el.itertext()) for el in _tick_labels(_root(svg))] == labels
 
 
 @pytest.mark.parametrize(("width", "fits"), [(120, False), (190, False), (191, True)])
