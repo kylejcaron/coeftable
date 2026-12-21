@@ -197,22 +197,26 @@ def _tick_floor(
 ) -> list[tuple[float, str]]:
     """Two ticks giving the axis a scale: 0 and the nice tick farthest from it.
 
-    Without 0 in the domain, the multiple nearest 0 stands in for it. Nice steps are
-    tried coarsest first; the first pair whose labels differ and fit apart wins. Empty
-    when no pair fits.
+    Without 0 in the domain, the multiple nearest 0 stands in for it. When no such pair
+    fits, the two outermost nice ticks are labelled instead. Nice steps are tried
+    coarsest first; the first pair whose labels differ and fit apart wins. Empty when
+    no pair fits.
     """
     low, high = domain
     scale = span / (high - low)
     steps = {_nice_step(low, high, target) for target in range(1, 9)}
-    for step in sorted((step for step in steps if step > 0), reverse=True):
-        values = _multiples(domain, step)
-        if len(values) < 2:
-            continue
-        pair = sorted((min(values, key=abs), max(values, key=abs)))
-        (near, near_text), (far, far_text) = ((value, _formatted(fmt, value)) for value in pair)
-        needed = (extent(near_text) + extent(far_text)) / 2 + _MIN_LABEL_GAP
-        if near_text != far_text and (far - near) * scale >= needed:
-            return [(near, near_text), (far, far_text)]
+    multiples = [
+        values
+        for step in sorted((step for step in steps if step > 0), reverse=True)
+        if len(values := _multiples(domain, step)) >= 2
+    ]
+    pairs = [(min(values, key=abs), max(values, key=abs)) for values in multiples]
+    pairs += [(values[0], values[-1]) for values in multiples]
+    for pair in pairs:
+        (a, a_text), (b, b_text) = ((value, _formatted(fmt, value)) for value in sorted(pair))
+        needed = (extent(a_text) + extent(b_text)) / 2 + _MIN_LABEL_GAP
+        if a_text != b_text and (b - a) * scale >= needed:
+            return [(a, a_text), (b, b_text)]
     return []
 
 
