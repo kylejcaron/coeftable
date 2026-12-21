@@ -804,11 +804,11 @@ parent's change, the tree's wire contribution. `units="absolute"` gives it in
 the parent's own units (points × the parent's first level ÷ 100), and
 `units="level"` draws those absolute steps on a level axis from the first
 level to an end bar at the first level plus the total, with bars labelled by
-`period_label`. The end bar is the last level except for a `×` breakout
-within tolerance (below). `fmt` formats the steps either way, so choose one
-that matches `units`. `subtotals={"Funnel": "conversion"}` adds a subtotal
-after a child; `orientation`, `order`, `max_steps`, `ci`, `domain` and
-`tooltip` work as for `waterfall`.
+`period_label`. Without `samples`, the end bar is the last level except for a
+`×` breakout within tolerance (below). `fmt` formats the steps either way, so
+choose one that matches `units`. `subtotals={"Funnel": "conversion"}` adds a
+subtotal after a child; `orientation`, `order`, `max_steps`, `ci`, `domain`
+and `tooltip` work as for `waterfall`.
 
 **Same numbers as the tree.** Without `intervals` or `samples`, the step
 values, their colours and the `×` gap badge equal `DriverTree`'s wire
@@ -818,12 +818,16 @@ child's own change.) One difference: the tree adds an "Unattributed" card to a
 `+` breakout only when the children miss the parent by more than 0.5% of its
 level, averaged over the periods or at either endpoint, whichever is larger.
 The waterfall adds an "Unattributed" step whenever the gap does not format to
-zero under `fmt`, so for a `+` breakout its total bar always equals the
-observed change. A `×` breakout never gets a residual step. Past that 0.5%
-tolerance it gets the gap badge, as in the tree, and the total bar equals the
-observed change. Within the tolerance the total bar is the change the
-children imply, and each endpoint may miss the parent by up to 0.5%, so the
-headline percent can differ from the total bar by up to about 1 pp.
+zero under `fmt`, so for a `+` breakout its total bar equals the observed
+change to within `fmt`'s rounding (a gap that formats to zero draws no
+residual, and the bar is the plain sum of the steps). A `×` breakout never
+gets a residual step. Past that 0.5% tolerance it gets the gap badge, as in
+the tree, and the total bar equals the observed change. Within the tolerance
+the total bar is the change the children imply, and each endpoint may miss
+the parent by up to 0.5%, so the headline percent can differ from the total
+bar by up to about 1% of the parent's end-to-start ratio: about 1 pp for
+small changes, more for large ones (a parent that triples can be about 3 pp
+off).
 
 `intervals={"sessions": (2.1, 5.8)}` adds whiskers per child, in `units`; a
 child with an interval is coloured by it, and one without keeps the tree's
@@ -839,8 +843,8 @@ that level plus the mean total across draws.
 Use `DriverTree` to explore: alternative breakouts behind a switcher, nested
 levels, per-card trends and the noise and trade-off checks. Use
 `DriverWaterfall` to present one breakout as a single bridge, such as Q1 to
-Q2. Its total bar equals the observed change exactly for `+` breakouts and
-for `×` breakouts past the tolerance.
+Q2. Its total bar equals the observed change, to within `fmt`'s rounding, for
+`+` breakouts and for `×` breakouts past the tolerance.
 
 ## Inspect plot values
 
