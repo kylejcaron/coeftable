@@ -631,7 +631,7 @@ steps = [
 ]
 pp = ct.Number(decimals=1, suffix=" pp")
 svg = waterfall(steps, fmt=pp)
-card = Card("Revenue", content=[Waterfall(steps=steps, fmt=pp)])
+card = Card("Revenue", content=[Waterfall(steps=steps)])
 html = card.as_raw_html()
 ```
 
@@ -667,7 +667,9 @@ gap the chart has to show.
 **Layout.** `orientation="horizontal"` (the default) draws one row per bar
 and keeps long labels readable in a card; `orientation="vertical"` draws one
 column per bar and suits wide containers, since labels under narrow columns
-are clipped. Passing `start=Level(...)` switches to a level axis: a start
+are clipped. A vertical chart needs room for each whole value in its column
+and refuses a `width` without it; use the horizontal layout in narrow
+containers. Passing `start=Level(...)` switches to a level axis: a start
 bar, the changes, and an end bar at start plus every change, in place of the
 total. That is the only axis allowed to exclude 0, and when it does it draws
 a break mark across the axis and the two level bars.
@@ -716,9 +718,10 @@ estimates it:
 Intervals and samples do not mix in one chart, and `total_interval` belongs
 to the interval path. A step with an interval or draws is coloured by whether
 that range includes 0, as in forest plots; one that does is muted and its
-value gets a ` · ns` suffix. A footnote names the interval: `ci_label`
-defaults to `"90% interval"` for draws (from `ci=0.9`) and to `"interval"`
-for supplied intervals, whose level coeftable cannot know.
+value gets a ` · ns` suffix when it fits; the tooltip always shows it. A
+footnote names the interval: `ci_label` defaults to `"90% interval"` for
+draws (from `ci=0.9`) and to `"interval"` for supplied intervals, whose level
+coeftable cannot know.
 
 ```python
 import coeftable as ct

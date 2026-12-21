@@ -76,6 +76,8 @@ _FILL_OPACITY: dict[BarKind, float] = {
 }
 _LEVEL_KINDS: frozenset[BarKind] = frozenset({"level_start", "level_end"})
 _CLOSING_KINDS: frozenset[BarKind] = frozenset({"total", "level_end"})
+# Bars drawn up from the base: a broken axis cuts across them.
+_CUT_KINDS: frozenset[BarKind] = frozenset({"subtotal", "level_start", "level_end"})
 # Bars that are a change: they chain from the previous bar's end.
 _CHANGE_KINDS: frozenset[BarKind] = frozenset({"step", "residual", "fold"})
 _SHARE_FORMAT = Percent(decimals=0, signed=False, scale=100.0)
@@ -390,7 +392,7 @@ def _horizontal(
             xs = xb + inward * offset
             mark.append(_line(xs - 2, axis_y + 4, xs + 2, axis_y - 4, theme.axis))
         for bar, centre in zip(bars, centres, strict=True):
-            if bar.kind in _LEVEL_KINDS and abs(project(bar.end) - xb) > 16:
+            if bar.kind in _CUT_KINDS and abs(project(bar.end) - xb) > 16:
                 cut = xb + inward * 10
                 top, bottom = centre - thickness / 2 - 1, centre + thickness / 2 + 1
                 mark.append(
@@ -460,16 +462,35 @@ def _vertical(
     low, high = domain
     project = _projector(domain, bottom, top)
     ticks = _ticks(domain, bottom - top, fmt, lambda _texts: _TICK_FONT + 4)
-    gutter = min(
-        max((_text_width(text, _TICK_FONT) for _, text in ticks), default=0.0) + _COLUMN_GAP,
-        width / 4,
-    )
+
+    def widest(kept: list[tuple[float, str]]) -> float:
+        return max((_text_width(text, _TICK_FONT) for _, text in kept), default=0.0)
+
+    # Tick labels stay whole within a quarter of the width: keep every k-th tick until
+    # they fit, down to the two end ticks.
+    tick_room = width / 4 - _COLUMN_GAP
+    every = 1
+    while widest(ticks[::every]) > tick_room + _FIT_SLACK:
+        every += 1
+        if every >= max(len(ticks), 2):
+            raise SpecError(
+                f"width ({width}) is too narrow for whole axis labels "
+                f"({widest(ticks[:: every - 1]):.0f} px) in a quarter of the width"
+            )
+    ticks = ticks[::every]
+    gutter = widest(ticks) + _COLUMN_GAP
     column = (width - gutter - 2) / count
-    if column < 2:
-        raise SpecError(f"width ({width}) leaves no room to plot the waterfall")
+    # Whole values must fit their columns; narrow containers take the horizontal layout.
+    value_room = column - 4
+    needed = max(_text_width(_value_text(bar, fmt, level=level, room=0.0)) for bar in bars)
+    if needed > value_room + _FIT_SLACK:
+        raise SpecError(
+            f"width ({width}) is too narrow for whole values ({needed:.0f} px) in {count} "
+            f'columns of {column:.0f} px; use orientation="horizontal"'
+        )
     bar_width = max(int(column * 0.6), 1)
     centres = [gutter + (index + 0.5) * column for index in range(count)]
-    labels = _labels(layout, fmt, column - 4)
+    labels = _labels(layout, fmt, value_room)
 
     parts: list[str] = []
     rule_x = gutter + (count - 1) * column
@@ -485,7 +506,7 @@ def _vertical(
             _text(
                 gutter - 5,
                 y + 3,
-                _fit(text, gutter - _COLUMN_GAP, _TICK_FONT),
+                text,
                 theme.muted,
                 anchor="end",
                 size=_TICK_FONT,
@@ -521,14 +542,11 @@ def _vertical(
             )
         reach = _reach(bar)[1]
         value_y = project(_clamp(reach, domain)) - (_CLIP_MARGIN if reach > high else 0) - 4
-        value = _value_text(bar, fmt, level=level, room=column - 4)
-        # A whole number wider than its column shifts inward rather than leave the root.
-        half = _text_width(value) / 2
         parts.append(
             _text(
-                min(max(centre, half), width - half),
+                centre,
                 value_y,
-                value,
+                _value_text(bar, fmt, level=level, room=value_room),
                 _value_color(bar, theme),
                 anchor="middle",
                 style=' font-weight="600"' if bar.kind in _CLOSING_KINDS else "",
@@ -539,7 +557,7 @@ def _vertical(
             _text(
                 centre,
                 plot_height + 16,
-                _fit(label, column - 4),
+                _fit(label, value_room),
                 label_color,
                 anchor="middle",
                 style=style,
@@ -564,7 +582,7 @@ def _vertical(
             ys = yb + inward * offset
             mark.append(_line(gutter - 4, ys + 2, gutter + 4, ys - 2, theme.axis))
         for bar, centre in zip(bars, centres, strict=True):
-            if bar.kind in _LEVEL_KINDS and abs(project(bar.end) - yb) > 16:
+            if bar.kind in _CUT_KINDS and abs(project(bar.end) - yb) > 16:
                 cut = yb + inward * 10
                 left, right = centre - bar_width / 2 - 1, centre + bar_width / 2 + 1
                 mark.append(
@@ -584,13 +602,18 @@ def _tooltip_points(
     centres: Sequence[float],
     fmt: Format,
     extras: tuple[tuple[str, tuple[str, ...]], ...],
+    *,
+    vertical: bool,
 ) -> list[dict[str, Any]]:
     """One inspection record per bar, in drawing order.
 
     Change bars list their share of the total change (unless that total formats to
     zero), the running total they reach, a fold's members and the caller's extras for
-    their `Step`; subtotal, total and level bars show their value only.
+    their `Step`; subtotal, total and level bars show their value and interval only.
+    A bar clipped by the domain reports the side it leaves: ``"above"``/``"below"``
+    on a vertical chart, ``"right"``/``"left"`` on a horizontal one.
     """
+    past_high, past_low = ("above", "below") if vertical else ("right", "left")
     bars = layout.bars
     level = any(bar.kind == "level_start" for bar in bars)
     low, high = layout.domain
@@ -629,7 +652,7 @@ def _tooltip_points(
                 "value_text": _value_text(bar, fmt, level=level, room=math.inf),
                 "lower_text": bounds[0],
                 "upper_text": bounds[1],
-                "status": "above" if b > high else "below" if a < low else "value",
+                "status": past_high if b > high else past_low if a < low else "value",
                 "extras": rows,
             }
         )
@@ -677,8 +700,9 @@ def render_waterfall(
     Raises
     ------
     SpecError
-        When `width` or `height` leaves no room to draw, or `tooltip_values` come
-        without `tooltip` or do not align with the steps.
+        When `width` or `height` leaves no room for whole values, whole axis labels or
+        the plot, or `tooltip_values` come without `tooltip` or do not align with the
+        steps.
     """
     if isinstance(width, bool) or not isinstance(width, int) or width < 1:
         raise SpecError("width must be a positive int")
@@ -702,7 +726,11 @@ def render_waterfall(
                 "label": "",
                 "color": theme.text,
                 "points": _tooltip_points(
-                    layout, drawing.centres, fmt if tooltip.fmt is None else tooltip.fmt, extras
+                    layout,
+                    drawing.centres,
+                    fmt if tooltip.fmt is None else tooltip.fmt,
+                    extras,
+                    vertical=orientation == "vertical",
                 ),
             }
         ],

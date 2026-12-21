@@ -8,13 +8,26 @@ import pytest
 from coeftable import Tooltip, TooltipValues
 from coeftable.errors import SpecError
 from coeftable.format import Number
-from coeftable.plots import Level, Step, waterfall
+from coeftable.plots import Level, Step, Subtotal, waterfall
 from coeftable.theme import DEFAULT
 
 pytestmark = pytest.mark.integration
 
 FMT = Number(decimals=1)
 USER_PATH = [Step("Traffic", 5.2), Step("Conversion rate", 4.1), Step("Avg order value", -1.6)]
+DOLLARS = Number(decimals=0, prefix="$")
+
+
+def _bridge(**kwargs) -> str:
+    """The README's level bridge: seven bars with a subtotal and an unexplained step."""
+    steps = [
+        Step("New customers", 84_250.40),
+        Step("Churn", -31_480.15),
+        Subtotal("Net customers"),
+        Step("Price", 22_310.75),
+    ]
+    start = Level("Q1 revenue", 1_200_000.00, "Q2 revenue")
+    return waterfall(steps, observed_total=78_900.00, start=start, fmt=DOLLARS, **kwargs)
 
 
 def _root(svg: str) -> ET.Element:
@@ -62,6 +75,24 @@ def test_break_mark(orientation):
     assert len(_classed(broken, "ct-wf-break")) == 1
     whole = _root(waterfall([Step("a", -9)], start=Level("Q1", 10, "Q2"), orientation=orientation))
     assert not _classed(whole, "ct-wf-break")
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_break_cuts_subtotal_bar(orientation):
+    root = _root(_bridge(orientation=orientation, width=560))
+    (subtotal,) = [el for el in _classed(root, "ct-wf-bar") if el.get("data-kind") == "subtotal"]
+    # The cut spans the bar's thickness: y for rows, x for columns.
+    axis, size = ("y", "height") if orientation == "horizontal" else ("x", "width")
+    low = float(subtotal.attrib[axis])
+    high = low + float(subtotal.attrib[size])
+    pick = 1 if orientation == "horizontal" else 0
+    (mark,) = _classed(root, "ct-wf-break")
+    spans = [
+        [float(point.split(",")[pick]) for point in el.attrib["points"].split()]
+        for el in mark
+        if el.tag.endswith("}polygon")
+    ]
+    assert any(low - 1.5 <= min(span) and max(span) <= high + 1.5 for span in spans)
 
 
 def test_theme_colour():
@@ -163,6 +194,32 @@ def test_wide_values_keep_the_plot_and_clip_labels(domain):
     assert any(text.startswith("A") and text.endswith("\u2026") for text in texts)
 
 
+def test_vertical_refuses_values_wider_than_columns():
+    with pytest.raises(SpecError, match=r"width \(256\) is too narrow for whole values"):
+        _bridge(orientation="vertical", width=256)
+    texts = _texts(_root(_bridge(orientation="vertical", width=560)))
+    assert {"+$84,250", "-$31,480", "$1,252,770", "+$3,819", "$1,278,900"} <= set(texts)
+
+
+def test_vertical_tick_labels_stay_whole():
+    def draw(level: float, width: int) -> str:
+        start = Level("Q1 revenue", level, "Q2 revenue")
+        steps = [Step("Price", level / 24)]
+        return waterfall(steps, start=start, fmt=DOLLARS, orientation="vertical", width=width)
+
+    root = _root(draw(120_000.0, 256))
+    ticks = [
+        "".join(el.itertext())
+        for el in root.iter()
+        if el.tag.endswith("}text") and el.get("text-anchor") == "end"
+    ]
+    assert len(ticks) >= 2
+    assert all(text.startswith("$") and "\u2026" not in text for text in ticks)
+    # "$1,200,000" needs 54 px; a quarter of 222 px leaves 47.5 beside the gap.
+    with pytest.raises(SpecError, match=r"width \(222\) is too narrow for whole axis labels"):
+        draw(1_200_000.0, 222)
+
+
 @pytest.mark.parametrize(("width", "fits"), [(120, False), (190, False), (191, True)])
 def test_width_must_leave_a_label_glyph(width, fits):
     # "+1,200,000,000.00" needs 120.2 px; a label needs one 6.6 px glyph plus an 8 px gap,
@@ -206,11 +263,11 @@ def _payload(svg: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("orientation", "axis"),
-    [("horizontal", "y"), ("vertical", "x")],
+    ("orientation", "axis", "past_high", "past_low"),
+    [("horizontal", "y", "right", "left"), ("vertical", "x", "above", "below")],
     ids=["horizontal", "vertical"],
 )
-def test_tooltip_payload(orientation, axis):
+def test_tooltip_payload(orientation, axis, past_high, past_low):
     steps = [
         Step("Traffic", 5.2),
         Step("Conversion rate", 4.1, interval=(2.9, 5.3)),
@@ -238,11 +295,11 @@ def test_tooltip_payload(orientation, axis):
         waterfall(steps, orientation=orientation, fmt=FMT, domain=(-2, 6), tooltip=Tooltip())
     )
     statuses = [point["status"] for point in clipped["traces"][0]["points"]]
-    assert statuses == ["value", "above", "above", "above"]
+    assert statuses == ["value", past_high, past_high, past_high]
     below = _payload(
         waterfall([Step("Drop", -5.0)], orientation=orientation, domain=(-2, 2), tooltip=Tooltip())
     )
-    assert [point["status"] for point in below["traces"][0]["points"]] == ["below", "below"]
+    assert [point["status"] for point in below["traces"][0]["points"]] == [past_low, past_low]
 
     balanced = _payload(
         waterfall(

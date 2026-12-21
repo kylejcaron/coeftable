@@ -452,8 +452,9 @@ def DriverWaterfall(  # noqa: PLR0913
     breakout, including an inferred operator (``Breakout(op=None)``). One documented
     difference: an additive breakout whose children do not add up to the parent's change
     gets an ``"Unattributed"`` step whenever the gap does not format to zero under
-    ``fmt``, even below the tree's ``RESIDUAL_WARN``, so the total bar always shows the
-    observed change. A ``×`` breakout gets no such step; its total is the sum of the
+    ``fmt``, even below the tree's ``RESIDUAL_WARN``, so without ``samples`` the total
+    bar shows the observed change to within ``fmt``'s rounding (a gap that formats to
+    zero draws no residual). A ``×`` breakout gets no such step; its total is the sum of the
     scaled log shares.
 
     Parameters
