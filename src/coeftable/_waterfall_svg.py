@@ -475,7 +475,8 @@ def _vertical(
         if every >= max(len(ticks), 2):
             raise SpecError(
                 f"width ({width}) is too narrow for whole axis labels "
-                f"({widest(ticks[:: every - 1]):.0f} px) in a quarter of the width"
+                f"({widest(ticks[:: every - 1]):.0f} px) in a quarter of the width; "
+                'use orientation="horizontal"'
             )
     ticks = ticks[::every]
     gutter = widest(ticks) + _COLUMN_GAP

@@ -952,7 +952,8 @@ data area, or drag, to select the nearest observed x. Midpoint ties choose
 the smaller x. Missing y displays “Missing”; an arm without that exact x
 displays “No observation”. Duplicate observations at one x remain separate.
 No interpolation or substitution from another date. Off-scale values keep
-their actual values and an above/below (forest: left/right) indication.
+their actual values and an above/below indication (left/right for forest plots
+and horizontal waterfalls).
 Forest plots expose their one interval anywhere in the data area.
 Waterfalls select the nearest bar instead: a horizontal waterfall selects
 along y (move up and down its rows), a vertical one along x. Left/Right still
