@@ -12,7 +12,7 @@ from typing import Literal, cast
 
 from coeftable.dotplots import inverse_empirical_quantile
 from coeftable.errors import SpecError
-from coeftable.format import Format, Number
+from coeftable.format import Format, Number, _formatted
 from coeftable.svg import _nice_step
 from coeftable.theme import Direction, Role, role_for
 
@@ -50,6 +50,12 @@ def _draws(value: object, *, name: str) -> tuple[float, ...]:
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise SpecError(f"{name} must be a sequence of finite numbers")
     return tuple(_finite(item, name=f"{name}[{index}]") for index, item in enumerate(value))
+
+
+def _formats_as_zero(fmt: Format, value: float) -> bool:
+    """Whether `value` reads as zero under `fmt`; a signed format's ``+`` does not count."""
+    zero = _formatted(fmt, 0.0).removeprefix("+")
+    return _formatted(fmt, abs(value)).removeprefix("+") == zero
 
 
 def _require_label(value: object, *, name: str) -> None:
@@ -581,7 +587,7 @@ def layout_waterfall(
             final_draws = observed
         steps_sum = _sum(part.draws for part in sequence if isinstance(part, _Part))
         gap = tuple(o - s for o, s in zip(observed, steps_sum, strict=True))
-        if fmt(abs(fmean(gap))) != fmt(0.0):
+        if not _formats_as_zero(fmt, fmean(gap)):
             sequence.append(
                 _Part(
                     kind="residual",

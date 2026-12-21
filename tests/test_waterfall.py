@@ -47,6 +47,11 @@ def test_observed_total_residual():
             _steps(5.2, 4.1, -1.6), fmt=Number(decimals=1), observed_total=observed
         )
         assert not _of(tiny, "residual")
+    # A signed format writes a tiny gap "+0.0": still zero.
+    signed = Number(decimals=1, signed=True)
+    for observed in (7.7004, 7.6996):
+        tiny = layout_waterfall(_steps(5.2, 4.1, -1.6), fmt=signed, observed_total=observed)
+        assert not _of(tiny, "residual")
 
     named = layout_waterfall(
         _steps(5.2, 4.1, -1.6), fmt=FMT, observed_total=8.4, residual_label="Unattributed"

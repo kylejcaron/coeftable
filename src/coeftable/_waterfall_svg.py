@@ -33,6 +33,7 @@ from coeftable.waterfall import (
     Step,
     Subtotal,
     WaterfallLayout,
+    _formats_as_zero,
     layout_waterfall,
 )
 
@@ -594,7 +595,7 @@ def _tooltip_points(
     level = any(bar.kind == "level_start" for bar in bars)
     low, high = layout.domain
     total = math.fsum(bar.value for bar in bars if bar.kind in _CHANGE_KINDS)
-    show_share = _formatted(fmt, abs(total)) != _formatted(fmt, 0.0)
+    show_share = not _formats_as_zero(fmt, total)
     points = []
     for index, (bar, centre) in enumerate(zip(bars, centres, strict=True)):
         plain = _shows_level(bar, level=level)
@@ -711,6 +712,16 @@ def render_waterfall(
     )
 
 
+def _check_frame(orientation: object, height: object) -> None:
+    """Refuse an unknown orientation or a height that is not a positive int or None."""
+    if orientation not in _ORIENTATIONS:
+        raise SpecError(f"orientation must be one of {_ORIENTATIONS}, got {orientation!r}")
+    if height is not None and (
+        isinstance(height, bool) or not isinstance(height, int) or height < 1
+    ):
+        raise SpecError("height must be a positive int or None")
+
+
 def _emitter_layout(
     steps: Sequence[Step | Subtotal],
     *,
@@ -730,12 +741,7 @@ def _emitter_layout(
     height: int | None,
 ) -> WaterfallLayout:
     """Validate the emitter's own options and lay out its entries."""
-    if orientation not in _ORIENTATIONS:
-        raise SpecError(f"orientation must be one of {_ORIENTATIONS}, got {orientation!r}")
-    if height is not None and (
-        isinstance(height, bool) or not isinstance(height, int) or height < 1
-    ):
-        raise SpecError("height must be a positive int or None")
+    _check_frame(orientation, height)
     if observed_total is not None and (
         isinstance(observed_total, bool) or not isinstance(observed_total, Real)
     ):
