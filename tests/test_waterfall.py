@@ -174,6 +174,18 @@ def test_roles():
     ]
     assert _of(sorted_folded, "fold")[0].role == "inconclusive"
 
+    # A zero step is inconclusive by sign alone unless a role, interval or draws judge it.
+    zeros = layout_waterfall(
+        [Step("x", 0.0), Step("y", 0.0, role="inconclusive"), Step("z", 1.0)], fmt=FMT
+    )
+    assert [(bar.role, bar.judged) for bar in _of(zeros, "step")] == [
+        ("inconclusive", False),
+        ("inconclusive", True),
+        ("favorable", False),
+    ]
+    sampled = layout_waterfall([Step("x", 0.0), Step("y", samples=[-1.0, 1.0])], fmt=FMT)
+    assert [bar.judged for bar in _of(sampled, "step")] == [False, True]
+
 
 def test_supplied_intervals():
     layout = layout_waterfall([Step("a", 5.2), Step("b", 4.1, interval=(-0.5, 6.0))], fmt=FMT)

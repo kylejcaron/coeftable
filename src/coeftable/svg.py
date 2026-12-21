@@ -1013,7 +1013,7 @@ CLIP_MARGIN = 18
 # reserve it at all.
 
 
-def _fade_id(color: str, flip: bool) -> str:
+def _fade_id(color: str, flip: bool, vertical: bool = False) -> str:
     """Return a deterministic id for a `_fade_cap` gradient.
 
     Same collision reasoning as `_hard_clip_id`: SVG ids share one
@@ -1023,20 +1023,41 @@ def _fade_id(color: str, flip: bool) -> str:
     collision harmless.
     """
     safe = "".join(c if c.isalnum() else "_" for c in color)
+    if vertical:
+        return f"fade{'u' if flip else 'd'}_{safe}"
     return f"fade{'l' if flip else 'r'}_{safe}"
 
 
 def _fade_cap(
-    x: float, top: float, fade_width: float, bar_height: int, color: str, *, flip: bool
+    x: float,
+    top: float,
+    fade_width: float,
+    bar_height: int,
+    color: str,
+    *,
+    flip: bool,
+    vertical: bool = False,
 ) -> str:
     """Continue a clipped bar into the reserved margin as a gradient fade.
 
     The rectangle starts at the domain edge the bar clipped against and
     fades from the bar's own fill to transparent across `fade_width` px,
     reading as "extends beyond the axis" rather than ending abruptly.
-    `flip=True` fades leftward for a low-edge clip.
+    `flip=True` fades leftward for a low-edge clip. `vertical=True` turns the cap
+    for a column bar: it fades downward from `top` across `fade_width` px (upward
+    with `flip=True`, ending at `top + fade_width`) and is `bar_height` px wide.
     """
-    gid = _fade_id(color, flip)
+    gid = _fade_id(color, flip, vertical)
+    if vertical:
+        y_attrs = 'x1="0" y1="1" x2="0" y2="0"' if flip else 'x1="0" y1="0" x2="0" y2="1"'
+        return (
+            f'<defs><linearGradient id="{gid}" {y_attrs}>'
+            f'<stop offset="0" stop-color="{_attr(color)}" stop-opacity="0.75"/>'
+            f'<stop offset="1" stop-color="{_attr(color)}" stop-opacity="0"/>'
+            f"</linearGradient></defs>"
+            f'<rect x="{x:.2f}" y="{top:.2f}" width="{bar_height}" '
+            f'height="{fade_width:.2f}" fill="url(#{gid})"/>'
+        )
     x_attrs = 'x1="1" y1="0" x2="0" y2="0"' if flip else 'x1="0" y1="0" x2="1" y2="0"'
     return (
         f'<defs><linearGradient id="{gid}" {x_attrs}>'

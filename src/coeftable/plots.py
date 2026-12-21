@@ -12,8 +12,14 @@ embedding in HTML. Colors come from `Theme` roles (for example,
 are any ``Callable[[float], str]``, including `coeftable.Number` and
 `coeftable.Percent`. `ResolvedRule` and `ResolvedBand` add reference lines
 and shaded intervals via the ``annotations=`` parameters.
+
+`waterfall` renders a waterfall from `Step` (and `Subtotal`, `Level`)
+entries. Unlike the other emitters it has no table column: a waterfall
+spans many rows, so it ships as this emitter and the
+`coeftable.cards.Waterfall` region only.
 """
 
+from coeftable._waterfall_svg import waterfall
 from coeftable.annotations import ResolvedBand, ResolvedRule
 from coeftable.svg import (
     Trace,
@@ -26,10 +32,14 @@ from coeftable.svg import (
     sparkline_multi,
 )
 from coeftable.tooltips import Tooltip, TooltipField, TooltipValues
+from coeftable.waterfall import Level, Step, Subtotal
 
 __all__ = [
+    "Level",
     "ResolvedBand",
     "ResolvedRule",
+    "Step",
+    "Subtotal",
     "Tooltip",
     "TooltipField",
     "TooltipValues",
@@ -41,4 +51,5 @@ __all__ = [
     "sparkline_axis",
     "sparkline_bar",
     "sparkline_multi",
+    "waterfall",
 ]

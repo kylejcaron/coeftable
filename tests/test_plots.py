@@ -16,16 +16,19 @@ FORBIDDEN_IMPORTS = {
 
 
 def test_plots_imports_only_foundation_modules():
+    import coeftable._waterfall_svg as waterfall_svg
     import coeftable.plots as plots
+    import coeftable.waterfall as waterfall
 
-    tree = ast.parse(Path(plots.__file__).read_text())
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module)
-        elif isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-    assert not imported & FORBIDDEN_IMPORTS
+    for module in (plots, waterfall, waterfall_svg):
+        tree = ast.parse(Path(module.__file__).read_text())
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module)
+            elif isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+        assert not imported & FORBIDDEN_IMPORTS, module.__name__
 
 
 def test_facade_names_are_the_svg_objects():
@@ -43,6 +46,17 @@ def test_facade_names_are_the_svg_objects():
     assert plots.Trace is svg.Trace
     assert plots.ResolvedRule is annotations.ResolvedRule
     assert plots.ResolvedBand is annotations.ResolvedBand
+
+
+def test_facade_names_are_the_waterfall_objects():
+    import coeftable._waterfall_svg as waterfall_svg
+    import coeftable.plots as plots
+    import coeftable.waterfall as waterfall
+
+    assert plots.waterfall is waterfall_svg.waterfall
+    assert plots.Step is waterfall.Step
+    assert plots.Subtotal is waterfall.Subtotal
+    assert plots.Level is waterfall.Level
 
 
 def test_forest_bar_renders_via_public_path():

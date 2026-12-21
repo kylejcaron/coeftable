@@ -1,0 +1,717 @@
+"""SVG rendering of waterfall plots, shared by the emitter, the card region and the builder."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterable, Sequence
+from itertools import pairwise
+from numbers import Real
+from typing import Literal
+
+from coeftable.errors import SpecError
+from coeftable.format import Format, Number, _signed
+from coeftable.svg import (
+    _CHAR_WIDTH_RATIO,
+    _DASH_ARRAY,
+    _attr,
+    _clip_label,
+    _esc,
+    _fade_cap,
+    _nice_step,
+    _svg,
+    _tick_anchor,
+)
+from coeftable.theme import DEFAULT, Direction, Theme
+from coeftable.waterfall import (
+    Bar,
+    BarKind,
+    Level,
+    Step,
+    Subtotal,
+    WaterfallLayout,
+    layout_waterfall,
+)
+
+type Orientation = Literal["horizontal", "vertical"]
+
+_ORIENTATIONS: tuple[Orientation, ...] = ("horizontal", "vertical")
+_DEFAULT_FORMAT = Number()
+
+_ROW_PITCH = 28
+_BAR_THICKNESS = 16
+_AXIS_HEIGHT = 22
+_FOOTNOTE_HEIGHT = 16
+_VERTICAL_PLOT_HEIGHT = 220
+_VERTICAL_LABEL_BAND = 36
+_LABEL_FONT = 11
+_TICK_FONT = 9.0
+# Gap between a text column and the plot, and the plot's padding inside its span.
+_COLUMN_GAP = 8
+_INSET = 4
+# Reserve beyond a domain bound that a clipped bar fades across.
+_CLIP_MARGIN = 10
+# Room above a vertical plot for the value label of a bar reaching the top.
+_VALUE_HEADROOM = 14
+# Smallest row pitch and vertical plot height an explicit `height` may leave.
+_MIN_ROW_PITCH = _LABEL_FONT + 2
+_MIN_PLOT_HEIGHT = 40
+# The approximate glyph width can land a hair under a length it measured exactly.
+_FIT_SLACK = 1e-6
+
+_FILL_OPACITY: dict[BarKind, float] = {
+    "step": 0.85,
+    "residual": 0.15,
+    "fold": 0.4,
+    "subtotal": 0.5,
+    "total": 0.85,
+    "level_start": 0.5,
+    "level_end": 0.5,
+}
+_LEVEL_KINDS: frozenset[BarKind] = frozenset({"level_start", "level_end"})
+_CLOSING_KINDS: frozenset[BarKind] = frozenset({"total", "level_end"})
+
+
+def _text_width(text: str, font: float = _LABEL_FONT) -> float:
+    return len(text) * font * _CHAR_WIDTH_RATIO
+
+
+def _fit(text: str, room: float, font: float = _LABEL_FONT) -> str:
+    return _clip_label(text, room + _FIT_SLACK, font)
+
+
+def _plain(fmt: Format, value: float) -> str:
+    text = fmt(value)
+    if not isinstance(text, str):
+        raise SpecError("fmt must return a str")
+    return text
+
+
+def _value_text(bar: Bar, fmt: Format, *, level: bool) -> str:
+    """Signed change for step-like bars; levels plain; judged inconclusive steps marked."""
+    if bar.kind in _LEVEL_KINDS or (level and bar.kind == "subtotal"):
+        return _plain(fmt, bar.value)
+    text = _signed(fmt, bar.value)
+    if bar.kind == "step" and bar.role == "inconclusive" and bar.judged:
+        text = f"{text} \u00b7 ns"
+    return text
+
+
+def _gross_text(bar: Bar, fmt: Format) -> str | None:
+    if bar.gross is None:
+        return None
+    up, down = bar.gross
+    return f"{bar.label} {_signed(fmt, up)} / {_signed(fmt, down)}"
+
+
+def _reach(bar: Bar) -> tuple[float, float]:
+    values = (bar.start, bar.end, *(bar.interval or ()))
+    return min(values), max(values)
+
+
+def _projector(domain: tuple[float, float], near: float, far: float) -> Callable[[float], float]:
+    """Map the domain's low bound to pixel `near` and its high bound to `far`."""
+    low, high = domain
+    scale = (far - near) / (high - low)
+    return lambda value: near + (value - low) * scale
+
+
+def _clamp(value: float, domain: tuple[float, float]) -> float:
+    return min(max(value, domain[0]), domain[1])
+
+
+def _ticks(
+    domain: tuple[float, float], span: float, fmt: Format, room: Callable[[list[str]], float]
+) -> list[tuple[float, str]]:
+    """Ticks at `_nice_step` multiples, thinned until neighbouring labels fit and differ."""
+    low, high = domain
+    ticks: list[tuple[float, str]] = []
+    for target in (4, 3, 2, 1):
+        step = _nice_step(low, high, target)
+        if step <= 0:
+            return []
+        digits = max(0, 1 - math.floor(math.log10(step)))
+        first = math.ceil(round(low / step, 9))
+        last = math.floor(round(high / step, 9))
+        values = [round(index * step, digits) + 0.0 for index in range(first, last + 1)]
+        ticks = [(value, _plain(fmt, value)) for value in values]
+        texts = [text for _, text in ticks]
+        distinct = all(a != b for a, b in pairwise(texts))
+        if len(ticks) < 2 or (distinct and step * span / (high - low) >= room(texts)):
+            return ticks
+    # Even the sparsest ticks collide or repeat: keep only the first tick of each label.
+    return [
+        tick for index, tick in enumerate(ticks) if not index or tick[1] != ticks[index - 1][1]
+    ]
+
+
+def _text(
+    x: float,
+    y: float,
+    text: str,
+    color: str,
+    *,
+    anchor: str = "start",
+    size: float = _LABEL_FONT,
+    style: str = "",
+    cls: str = "",
+) -> str:
+    class_attr = f' class="{cls}"' if cls else ""
+    return (
+        f'<text{class_attr} x="{x:.2f}" y="{y:.2f}" fill="{_attr(color)}" '
+        f'font-size="{size:g}" text-anchor="{anchor}"{style}>{_esc(text)}</text>'
+    )
+
+
+def _label_style(bar: Bar, theme: Theme) -> tuple[str, str]:
+    """Label colour and extra attributes: italic residual, bold closing and level bars."""
+    if bar.kind == "residual":
+        return theme.muted, ' font-style="italic"'
+    if bar.kind in _CLOSING_KINDS or bar.kind in _LEVEL_KINDS:
+        return theme.text, ' font-weight="600"'
+    return theme.text, ""
+
+
+def _value_color(bar: Bar, theme: Theme) -> str:
+    if bar.kind in ("residual", "fold") or (bar.kind == "step" and bar.role == "inconclusive"):
+        return theme.muted
+    return theme.text
+
+
+def _bar_rect(bar: Bar, theme: Theme, x: float, y: float, width: float, height: float) -> str:
+    color = _attr(theme.color(bar.role))
+    outline = (
+        f' stroke="{color}" stroke-width="1" stroke-dasharray="{_DASH_ARRAY["dashed"]}"'
+        if bar.kind == "residual"
+        else ""
+    )
+    return (
+        f'<rect class="ct-wf-bar" data-kind="{bar.kind}" x="{x:.2f}" y="{y:.2f}" '
+        f'width="{width:.2f}" height="{height:.2f}" fill="{color}" '
+        f'fill-opacity="{_FILL_OPACITY[bar.kind]:g}"{outline}/>'
+    )
+
+
+def _connector(x1: float, y1: float, x2: float, y2: float, theme: Theme) -> str:
+    return (
+        f'<line class="ct-wf-connector" x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" '
+        f'y2="{y2:.2f}" stroke="{_attr(theme.axis)}" stroke-width="1" '
+        f'stroke-dasharray="{_DASH_ARRAY["dashed"]}"/>'
+    )
+
+
+def _line(x1: float, y1: float, x2: float, y2: float, color: str, width: float = 1.0) -> str:
+    return (
+        f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}" '
+        f'stroke="{_attr(color)}" stroke-width="{width:g}"/>'
+    )
+
+
+def _footnote(layout: WaterfallLayout, theme: Theme, width: int, height: int) -> str:
+    if layout.ci_label is None:
+        return ""
+    text = _fit(f"Whiskers: {layout.ci_label}", width, _TICK_FONT)
+    return _text(0, height - 4, text, theme.muted, size=_TICK_FONT, cls="ct-wf-footnote")
+
+
+def _clipped_sides(layout: WaterfallLayout) -> tuple[bool, bool]:
+    low, high = layout.domain
+    reaches = [_reach(bar) for bar in layout.bars]
+    return any(r[0] < low for r in reaches), any(r[1] > high for r in reaches)
+
+
+def _base(layout: WaterfallLayout) -> float:
+    """Return the domain bound level bars start from on a broken axis."""
+    low, high = layout.domain
+    return low if low > 0 else high
+
+
+def _labels(layout: WaterfallLayout, fmt: Format, room: float) -> list[str]:
+    """Bar labels; a fold shows its gross split when that fits `room`."""
+    labels = []
+    for bar in layout.bars:
+        gross = _gross_text(bar, fmt)
+        labels.append(
+            gross if gross is not None and _text_width(gross) <= room + _FIT_SLACK else bar.label
+        )
+    return labels
+
+
+def _horizontal(
+    layout: WaterfallLayout, fmt: Format, theme: Theme, width: int, height: int | None
+) -> str:
+    bars = layout.bars
+    count = len(bars)
+    level = any(bar.kind == "level_start" for bar in bars)
+    footnote = _FOOTNOTE_HEIGHT if layout.ci_label is not None else 0
+    if height is None:
+        pitch = float(_ROW_PITCH)
+        height = count * _ROW_PITCH + _AXIS_HEIGHT + footnote
+    else:
+        pitch = (height - _AXIS_HEIGHT - footnote) / count
+        if pitch < _MIN_ROW_PITCH:
+            raise SpecError(
+                f"height ({height}) leaves {pitch:.1f} px per bar; "
+                f"{count} bars need at least {_MIN_ROW_PITCH} px each"
+            )
+    thickness = min(_BAR_THICKNESS, int(pitch * 0.6))
+
+    label_cap = width / 2
+    labels = _labels(layout, fmt, label_cap - _COLUMN_GAP)
+    values = [_value_text(bar, fmt, level=level) for bar in bars]
+    label_col = min(max(map(_text_width, labels)) + _COLUMN_GAP, label_cap)
+    value_col = min(max(map(_text_width, values)) + _COLUMN_GAP, width / 4)
+    over_low, over_high = _clipped_sides(layout)
+    left = label_col + _INSET + (_CLIP_MARGIN if over_low else 0)
+    right = width - value_col - _INSET - (_CLIP_MARGIN if over_high else 0)
+    if right - left < 1:
+        raise SpecError(f"width ({width}) leaves no room to plot the waterfall")
+    domain = layout.domain
+    low, high = domain
+    project = _projector(domain, left, right)
+    rows_bottom = count * pitch
+    centres = [(index + 0.5) * pitch for index in range(count)]
+
+    parts: list[str] = []
+    parts.append(_line(0, (count - 1) * pitch, width, (count - 1) * pitch, theme.rule))
+    if low <= 0 <= high:
+        zero = project(0.0)
+        parts.append(_line(zero, 0, zero, rows_bottom, theme.axis))
+    for bar, centre, label, value in zip(bars, centres, labels, values, strict=True):
+        top = centre - thickness / 2
+        a, b = sorted((bar.start, bar.end))
+        x0, x1 = project(_clamp(a, domain)), project(_clamp(b, domain))
+        parts.append(_bar_rect(bar, theme, x0, top, max(x1 - x0, 1.0), thickness))
+        color = theme.color(bar.role)
+        if b > high:
+            parts.append(_fade_cap(project(high), top, _CLIP_MARGIN, thickness, color, flip=False))
+        if a < low:
+            parts.append(
+                _fade_cap(
+                    project(low) - _CLIP_MARGIN, top, _CLIP_MARGIN, thickness, color, flip=True
+                )
+            )
+        if bar.interval is not None:
+            parts.append(_whisker(bar.interval, domain, project, centre, thickness, theme))
+        label_color, style = _label_style(bar, theme)
+        parts.append(
+            _text(
+                0,
+                centre + 4,
+                _fit(label, label_col - _COLUMN_GAP),
+                label_color,
+                style=style,
+            )
+        )
+        parts.append(
+            _text(
+                width,
+                centre + 4,
+                _fit(value, value_col - _COLUMN_GAP),
+                _value_color(bar, theme),
+                anchor="end",
+                style=' font-weight="600"' if bar.kind in _CLOSING_KINDS else "",
+            )
+        )
+    for index in range(count - 1):
+        at = bars[index].end
+        if low <= at <= high:
+            x = project(at)
+            parts.append(
+                _connector(
+                    x, centres[index] + thickness / 2, x, centres[index + 1] - thickness / 2, theme
+                )
+            )
+
+    axis_y = rows_bottom + 2
+    parts.append(_line(project(low), axis_y, project(high), axis_y, theme.axis, 0.75))
+    ticks = _ticks(
+        domain,
+        right - left,
+        fmt,
+        lambda texts: max(_text_width(text, _TICK_FONT) for text in texts) + 6,
+    )
+    for tick, text in ticks:
+        x = project(tick)
+        parts.append(_line(x, axis_y, x, axis_y + 3, theme.axis, 0.75))
+        anchor = _tick_anchor(x, text, width, _TICK_FONT)
+        parts.append(_text(x, axis_y + 13, text, theme.muted, anchor=anchor, size=_TICK_FONT))
+
+    if layout.breaks:
+        base = _base(layout)
+        inward = 1 if base == low else -1
+        xb = project(base)
+        mark = []
+        for offset in (3, 7):
+            xs = xb + inward * offset
+            mark.append(_line(xs - 2, axis_y + 4, xs + 2, axis_y - 4, theme.axis))
+        for bar, centre in zip(bars, centres, strict=True):
+            if bar.kind in _LEVEL_KINDS and abs(project(bar.end) - xb) > 16:
+                cut = xb + inward * 10
+                top, bottom = centre - thickness / 2 - 1, centre + thickness / 2 + 1
+                mark.append(
+                    f'<polygon points="{cut - 3:.2f},{bottom:.2f} {cut + 1:.2f},{top:.2f} '
+                    f'{cut + 4:.2f},{top:.2f} {cut:.2f},{bottom:.2f}" '
+                    f'fill="{_attr(theme.surface)}"/>'
+                )
+        parts.append(f'<g class="ct-wf-break">{"".join(mark)}</g>')
+
+    parts.append(_footnote(layout, theme, width, height))
+    return _svg(width, height, "".join(parts))
+
+
+def _whisker(
+    interval: tuple[float, float],
+    domain: tuple[float, float],
+    project: Callable[[float], float],
+    centre: float,
+    thickness: float,
+    theme: Theme,
+    *,
+    vertical: bool = False,
+) -> str:
+    """One whisker across `centre`, clipped to the domain; caps only on unclipped ends."""
+    low, high = interval
+    lo, hi = project(_clamp(low, domain)), project(_clamp(high, domain))
+    cap = min(thickness * 0.25, 5.0)
+
+    def segment(a: float, b: float, at: float) -> str:
+        if vertical:
+            return f'<line x1="{at - cap:.2f}" y1="{a:.2f}" x2="{at + cap:.2f}" y2="{b:.2f}"/>'
+        return f'<line x1="{a:.2f}" y1="{at - cap:.2f}" x2="{b:.2f}" y2="{at + cap:.2f}"/>'
+
+    if vertical:
+        lines = [f'<line x1="{centre:.2f}" y1="{lo:.2f}" x2="{centre:.2f}" y2="{hi:.2f}"/>']
+    else:
+        lines = [f'<line x1="{lo:.2f}" y1="{centre:.2f}" x2="{hi:.2f}" y2="{centre:.2f}"/>']
+    for bound, pixel in ((low, lo), (high, hi)):
+        if domain[0] <= bound <= domain[1]:
+            lines.append(segment(pixel, pixel, centre))
+    return (
+        f'<g class="ct-wf-whisker" stroke="{_attr(theme.text)}" stroke-width="1.25">'
+        f"{''.join(lines)}</g>"
+    )
+
+
+def _vertical(
+    layout: WaterfallLayout, fmt: Format, theme: Theme, width: int, height: int | None
+) -> str:
+    bars = layout.bars
+    count = len(bars)
+    level = any(bar.kind == "level_start" for bar in bars)
+    footnote = _FOOTNOTE_HEIGHT if layout.ci_label is not None else 0
+    if height is None:
+        height = _VERTICAL_PLOT_HEIGHT + _VERTICAL_LABEL_BAND + footnote
+    plot_height = height - _VERTICAL_LABEL_BAND - footnote
+    if plot_height < _MIN_PLOT_HEIGHT:
+        raise SpecError(
+            f"height ({height}) leaves {plot_height} px to plot; at least {_MIN_PLOT_HEIGHT} "
+            "are needed"
+        )
+    over_low, over_high = _clipped_sides(layout)
+    top = _VALUE_HEADROOM + _INSET + (_CLIP_MARGIN if over_high else 0)
+    bottom = plot_height - _INSET - (_CLIP_MARGIN if over_low else 0)
+    domain = layout.domain
+    low, high = domain
+    project = _projector(domain, bottom, top)
+    ticks = _ticks(domain, bottom - top, fmt, lambda _texts: _TICK_FONT + 4)
+    gutter = min(
+        max((_text_width(text, _TICK_FONT) for _, text in ticks), default=0.0) + _COLUMN_GAP,
+        width / 4,
+    )
+    column = (width - gutter - 2) / count
+    if column < 2:
+        raise SpecError(f"width ({width}) leaves no room to plot the waterfall")
+    bar_width = max(int(column * 0.6), 1)
+    centres = [gutter + (index + 0.5) * column for index in range(count)]
+    labels = _labels(layout, fmt, column - 4)
+
+    parts: list[str] = []
+    rule_x = gutter + (count - 1) * column
+    parts.append(_line(rule_x, 0, rule_x, plot_height + _VERTICAL_LABEL_BAND - 4, theme.rule))
+    if low <= 0 <= high:
+        zero = project(0.0)
+        parts.append(_line(gutter, zero, width - 2, zero, theme.axis))
+    parts.append(_line(gutter, project(high), gutter, project(low), theme.axis, 0.75))
+    for tick, text in ticks:
+        y = project(tick)
+        parts.append(_line(gutter - 3, y, gutter, y, theme.axis, 0.75))
+        parts.append(
+            _text(
+                gutter - 5,
+                y + 3,
+                _fit(text, gutter - _COLUMN_GAP, _TICK_FONT),
+                theme.muted,
+                anchor="end",
+                size=_TICK_FONT,
+            )
+        )
+    for bar, centre, label in zip(bars, centres, labels, strict=True):
+        left = centre - bar_width / 2
+        a, b = sorted((bar.start, bar.end))
+        y_top, y_bottom = project(_clamp(b, domain)), project(_clamp(a, domain))
+        parts.append(_bar_rect(bar, theme, left, y_top, bar_width, max(y_bottom - y_top, 1.0)))
+        color = theme.color(bar.role)
+        if b > high:
+            parts.append(
+                _fade_cap(
+                    left,
+                    project(high) - _CLIP_MARGIN,
+                    _CLIP_MARGIN,
+                    bar_width,
+                    color,
+                    flip=True,
+                    vertical=True,
+                )
+            )
+        if a < low:
+            parts.append(
+                _fade_cap(
+                    left, project(low), _CLIP_MARGIN, bar_width, color, flip=False, vertical=True
+                )
+            )
+        if bar.interval is not None:
+            parts.append(
+                _whisker(bar.interval, domain, project, centre, bar_width, theme, vertical=True)
+            )
+        reach = _reach(bar)[1]
+        value_y = project(_clamp(reach, domain)) - (_CLIP_MARGIN if reach > high else 0) - 4
+        parts.append(
+            _text(
+                centre,
+                value_y,
+                _fit(_value_text(bar, fmt, level=level), column - 4),
+                _value_color(bar, theme),
+                anchor="middle",
+                style=' font-weight="600"' if bar.kind in _CLOSING_KINDS else "",
+            )
+        )
+        label_color, style = _label_style(bar, theme)
+        parts.append(
+            _text(
+                centre,
+                plot_height + 16,
+                _fit(label, column - 4),
+                label_color,
+                anchor="middle",
+                style=style,
+            )
+        )
+    for index in range(count - 1):
+        at = bars[index].end
+        if low <= at <= high:
+            y = project(at)
+            parts.append(
+                _connector(
+                    centres[index] + bar_width / 2, y, centres[index + 1] - bar_width / 2, y, theme
+                )
+            )
+
+    if layout.breaks:
+        base = _base(layout)
+        inward = -1 if base == low else 1
+        yb = project(base)
+        mark = []
+        for offset in (3, 7):
+            ys = yb + inward * offset
+            mark.append(_line(gutter - 4, ys + 2, gutter + 4, ys - 2, theme.axis))
+        for bar, centre in zip(bars, centres, strict=True):
+            if bar.kind in _LEVEL_KINDS and abs(project(bar.end) - yb) > 16:
+                cut = yb + inward * 10
+                left, right = centre - bar_width / 2 - 1, centre + bar_width / 2 + 1
+                mark.append(
+                    f'<polygon points="{left:.2f},{cut + 3:.2f} {right:.2f},{cut - 1:.2f} '
+                    f'{right:.2f},{cut - 4:.2f} {left:.2f},{cut:.2f}" '
+                    f'fill="{_attr(theme.surface)}"/>'
+                )
+        parts.append(f'<g class="ct-wf-break">{"".join(mark)}</g>')
+
+    parts.append(_footnote(layout, theme, width, height))
+    return _svg(width, height, "".join(parts))
+
+
+def render_waterfall(
+    layout: WaterfallLayout,
+    *,
+    orientation: Orientation,
+    fmt: Format,
+    theme: Theme,
+    width: int,
+    height: int | None,
+) -> str:
+    """Draw a positioned waterfall as an ``<svg>``.
+
+    Parameters
+    ----------
+    layout
+        Bars and axis from `layout_waterfall`.
+    orientation
+        ``"horizontal"``: one row per bar, labels left, values right, axis below.
+        ``"vertical"``: one column per bar, labels under, values above, axis left.
+    fmt
+        Formats values and tick labels.
+    theme
+        Supplies every colour.
+    width
+        Root width in pixels; nothing draws outside it.
+    height
+        Root height in pixels, or None to derive it from the bar count.
+
+    Returns
+    -------
+    str
+        A complete ``<svg>`` element.
+
+    Raises
+    ------
+    SpecError
+        When `width` or `height` leaves no room to draw.
+    """
+    if isinstance(width, bool) or not isinstance(width, int) or width < 1:
+        raise SpecError("width must be a positive int")
+    draw = _horizontal if orientation == "horizontal" else _vertical
+    return draw(layout, fmt, theme, width, height)
+
+
+def _emitter_layout(
+    steps: Sequence[Step | Subtotal],
+    *,
+    observed_total: float | None,
+    residual_label: str,
+    total_interval: tuple[float, float] | None,
+    total_label: str,
+    start: Level | None,
+    orientation: Orientation,
+    order: Literal["given", "magnitude"],
+    max_steps: int | None,
+    ci: float,
+    ci_label: str | None,
+    fmt: Format,
+    direction: Direction,
+    domain: tuple[float, float] | None,
+    height: int | None,
+) -> WaterfallLayout:
+    """Validate the emitter's own options and lay out its entries."""
+    if orientation not in _ORIENTATIONS:
+        raise SpecError(f"orientation must be one of {_ORIENTATIONS}, got {orientation!r}")
+    if height is not None and (
+        isinstance(height, bool) or not isinstance(height, int) or height < 1
+    ):
+        raise SpecError("height must be a positive int or None")
+    if observed_total is not None and (
+        isinstance(observed_total, bool) or not isinstance(observed_total, Real)
+    ):
+        raise SpecError("observed_total must be a finite number")
+    if not callable(fmt):
+        raise SpecError(f"fmt must be callable, got {type(fmt).__name__}")
+    if isinstance(steps, (str, bytes)) or not isinstance(steps, Iterable):
+        raise SpecError("steps must be a sequence of Step or Subtotal entries")
+    return layout_waterfall(
+        tuple(steps),
+        fmt=fmt,
+        observed_total=observed_total,
+        residual_label=residual_label,
+        total_interval=total_interval,
+        total_label=total_label,
+        start=start,
+        order=order,
+        max_steps=max_steps,
+        ci=ci,
+        ci_label=ci_label,
+        direction=direction,
+        domain=domain,
+    )
+
+
+def waterfall(
+    steps: Sequence[Step | Subtotal],
+    *,
+    observed_total: float | None = None,
+    residual_label: str = "Unexplained",
+    total_interval: tuple[float, float] | None = None,
+    total_label: str = "Total change",
+    start: Level | None = None,
+    orientation: Orientation = "horizontal",
+    order: Literal["given", "magnitude"] = "given",
+    max_steps: int | None = None,
+    ci: float = 0.90,
+    ci_label: str | None = None,
+    fmt: Format = _DEFAULT_FORMAT,
+    direction: Direction = "higher_is_better",
+    domain: tuple[float, float] | None = None,
+    theme: Theme = DEFAULT,
+    width: int = 560,
+    height: int | None = None,
+) -> str:
+    """Render a waterfall: each step a floating bar from the running total, then the total.
+
+    Parameters
+    ----------
+    steps
+        `Step` entries in order, with optional `Subtotal` bars between them.
+    observed_total
+        The measured total change; a gap from the sum of the steps that does not format
+        to zero under `fmt` becomes a residual step, so the total shows this value.
+    residual_label
+        Label of the residual step.
+    total_interval
+        Whisker on the total (or end) bar, in change units; supplied intervals only.
+    total_label
+        Label of the total bar.
+    start
+        Starting level: draws a level bridge from it to the end level instead of a
+        total bar. The only axis that may exclude 0, and then it draws a break mark.
+    orientation
+        ``"horizontal"`` (rows) or ``"vertical"`` (columns).
+    order
+        ``"magnitude"`` sorts steps by descending absolute value.
+    max_steps
+        Keep this many largest steps and fold the rest into one ``"N others"`` bar.
+    ci
+        Quantile range that whiskers show for `samples`.
+    ci_label
+        Name of the interval in the footnote; defaults to ``f"{ci:.0%} interval"`` for
+        samples and ``"interval"`` for supplied intervals.
+    fmt
+        Formats values and tick labels; step values always carry an explicit sign.
+    direction
+        Which sign of change is favorable, for bar colours.
+    domain
+        Axis ``(low, high)``, e.g. to share a scale across plots; on the change axis it
+        must contain 0. Bars beyond it clip with a fade.
+    theme
+        Supplies every colour.
+    width
+        Root width in pixels.
+    height
+        Root height in pixels; derived from the bar count when None.
+
+    Returns
+    -------
+    str
+        A complete ``<svg>`` element.
+
+    Raises
+    ------
+    SpecError
+        On invalid entries or options.
+    """
+    layout = _emitter_layout(
+        steps,
+        observed_total=observed_total,
+        residual_label=residual_label,
+        total_interval=total_interval,
+        total_label=total_label,
+        start=start,
+        orientation=orientation,
+        order=order,
+        max_steps=max_steps,
+        ci=ci,
+        ci_label=ci_label,
+        fmt=fmt,
+        direction=direction,
+        domain=domain,
+        height=height,
+    )
+    return render_waterfall(
+        layout, orientation=orientation, fmt=fmt, theme=theme, width=width, height=height
+    )

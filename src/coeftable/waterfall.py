@@ -172,6 +172,9 @@ class Bar:
         ``(positive sum, negative sum)`` of a fold whose steps have both signs.
     source_index
         Index of the caller's `Step` among the `Step` entries, for tooltip extras.
+    judged
+        Whether a step's role comes from a supplied `role=`, interval or draws rather
+        than from its sign alone, so an inconclusive role is a verdict.
     """
 
     kind: BarKind
@@ -184,6 +187,7 @@ class Bar:
     members: tuple[tuple[str, float], ...] = ()
     gross: tuple[float, float] | None = None
     source_index: int | None = None
+    judged: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +225,7 @@ class _Part:
     members: tuple[tuple[str, float], ...] = ()
     gross: tuple[float, float] | None = None
     source_index: int | None = None
+    judged: bool = False
 
 
 type _Quantiles = Callable[[Sequence[float]], tuple[float, float] | None]
@@ -328,6 +333,9 @@ def _parts(
                 own=own,
                 role=item.role or role_for(*(own or (value, value)), 0.0, direction),
                 source_index=source_index,
+                judged=item.role is not None
+                or item.interval is not None
+                or item.samples is not None,
             )
         )
         source_index += 1
@@ -412,6 +420,7 @@ def _position(
                 members=part.members,
                 gross=part.gross,
                 source_index=part.source_index,
+                judged=part.judged,
             )
         )
         running = _sum((running, part.draws))
