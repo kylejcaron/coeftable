@@ -39,6 +39,16 @@ _Y_AXIS_LABEL_GAP = 6.0
 _Y_AXIS_GUIDE_OPACITY = 0.22
 
 
+def _nice_step(low: float, high: float, target: int = 4) -> float:
+    """Return the round tick spacing for ``[low, high]``: 1, 2, 2.5 or 5 times a power of 10.
+
+    Zero when the span is too small (subnormal) to step.
+    """
+    raw = (high - low) / max(target, 1)
+    magnitude = 10.0 ** math.floor(math.log10(raw)) if raw else 0.0
+    return next((m * magnitude for m in _TICK_STEPS if raw <= m * magnitude), 10.0 * magnitude)
+
+
 def nice_ticks(low: float, high: float, target: int = 4) -> list[float]:
     """Return round tick positions spanning ``[low, high]``.
 
@@ -62,14 +72,12 @@ def nice_ticks(low: float, high: float, target: int = 4) -> list[float]:
     if math.isinf(span):
         # Scale before subtraction; finite endpoints can have an infinite span.
         return [tick * 10 for tick in nice_ticks(low / 10, high / 10, target)]
-    raw = span / max(target, 1)
-    magnitude = 10.0 ** math.floor(math.log10(raw)) if raw else 0.0
-    if magnitude == 0:
+    step = _nice_step(low, high, target)
+    if step == 0:
         # Normalize subnormal spacing before choosing a step; conversion back
         # may map several ticks to the same representable float.
         ticks = {tick / 10 for tick in nice_ticks(low * 10, high * 10, target)}
         return sorted(tick for tick in ticks if low <= tick <= high)
-    step = next((m * magnitude for m in _TICK_STEPS if raw <= m * magnitude), 10.0 * magnitude)
     start = math.ceil(low / step) * step
     count = math.floor((high - start) / step) + 1
     precision = max(0, 1 - math.floor(math.log10(step)))

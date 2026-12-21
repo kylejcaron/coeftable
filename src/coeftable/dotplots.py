@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import pairwise
 from numbers import Real
 
@@ -37,6 +38,24 @@ class DotLayout:
     below: int
     above: int
     levels: int
+
+
+def inverse_empirical_quantile(sorted_values: Sequence[float], p: Fraction) -> float:
+    """Return the smallest value whose empirical CDF reaches `p`.
+
+    Parameters
+    ----------
+    sorted_values
+        Nonempty values in nondecreasing order.
+    p
+        Probability in ``(0, 1]``, exact so that CDF steps compare without rounding.
+
+    Returns
+    -------
+    float
+        ``sorted_values[ceil(len(sorted_values) * p) - 1]``.
+    """
+    return sorted_values[math.ceil(len(sorted_values) * p) - 1]
 
 
 def prepare_dots(
@@ -74,9 +93,12 @@ def prepare_dots(
         if not values:
             return DotValues((), count)
         values.sort()
-        size = len(values)
         return DotValues(
-            tuple(values[((2 * i + 1) * size - 1) // (2 * count)] for i in range(count)), count
+            tuple(
+                inverse_empirical_quantile(values, Fraction(2 * i + 1, 2 * count))
+                for i in range(count)
+            ),
+            count,
         )
     if not values:
         return DotValues((), dot_count)

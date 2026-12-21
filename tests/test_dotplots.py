@@ -1,7 +1,25 @@
+from fractions import Fraction
+
 import pytest
 
-from coeftable.dotplots import layout_dots, prepare_dots
+from coeftable.dotplots import inverse_empirical_quantile, layout_dots, prepare_dots
 from coeftable.errors import SpecError
+
+
+def test_inverse_empirical_quantile_edges():
+    values = list(range(20))
+    assert inverse_empirical_quantile(values, Fraction(1, 20)) == 0
+    assert inverse_empirical_quantile(values, Fraction(1)) == 19
+    assert inverse_empirical_quantile(values, Fraction(1, 40)) == 0
+    assert inverse_empirical_quantile(values, Fraction(21, 40)) == 10
+
+
+def test_prepare_dots_unchanged():
+    for size in range(1, 31):
+        values = list(range(size))
+        for count in range(2, 11):
+            expected = tuple(values[((2 * i + 1) * size - 1) // (2 * count)] for i in range(count))
+            assert prepare_dots(samples=values, dot_count=count).quantiles == expected
 
 
 def test_empirical_midpoints_preserve_discrete_mass():
