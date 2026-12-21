@@ -1187,3 +1187,5 @@ def test_waterfall_region_in_default_card():
         Waterfall(steps=steps, orientation=_unchecked("diagonal"))
     with pytest.raises(SpecError):
         Waterfall(steps=steps, height=0)
+    with pytest.raises(SpecError, match="observed_total"):
+        Waterfall(steps=steps, observed_total=_unchecked([8.4]))

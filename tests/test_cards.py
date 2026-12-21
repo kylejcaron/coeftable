@@ -607,6 +607,7 @@ EXPECTED_CARD_EXPORTS = {
     "Region",
     "resolve_content",
     "Trend",
+    "Waterfall",
     "MeasuredCard",
     "MeasuredPanel",
     "Pane",

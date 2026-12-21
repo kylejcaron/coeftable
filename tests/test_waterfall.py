@@ -140,6 +140,10 @@ def test_domain():
     assert layout.domain[0] <= 0
     assert layout.domain[1] >= 9.3
 
+    # Bounds round to half a tick step: a whisker at 10.7 ends the axis at 12.5, not 15.
+    reaching = layout_waterfall(_steps(5.2, 4.1, -1.6), fmt=FMT, total_interval=(6.1, 10.7))
+    assert reaching.domain == (0.0, 12.5)
+
     explicit = layout_waterfall(_steps(5.2, 4.1, -1.6), fmt=FMT, domain=(-2, 20))
     assert explicit.domain == (-2, 20)
     with pytest.raises(SpecError, match="domain"):

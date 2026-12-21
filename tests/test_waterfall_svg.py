@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from coeftable.errors import SpecError
 from coeftable.format import Number
 from coeftable.plots import Level, Step, waterfall
 from coeftable.theme import DEFAULT
@@ -118,6 +119,41 @@ def test_labels():
     wide = _root(waterfall(long, width=256))
     assert wide.get("width") == "256"
     assert any(text.endswith("\u2026") for text in _texts(wide))
+
+
+def test_value_labels_keep_the_number_whole():
+    steps = [
+        Step("Traffic", 5.2),
+        Step("Conversion rate", 4.1, interval=(-0.5, 6.0)),
+        Step("Avg order value", -1.6),
+    ]
+    narrow = _texts(_root(waterfall(steps, fmt=FMT, width=222)))
+    assert "+4.1" in narrow
+    assert "+4.1 \u00b7 ns" not in narrow
+    assert "+4.1 \u00b7 ns" in _texts(_root(waterfall(steps, fmt=FMT, width=560)))
+
+    level = [Step("Traffic", 62.4e3), Step("Conversion rate", 49.2e3)]
+    columns = _root(
+        waterfall(
+            level,
+            start=Level("Q1 revenue", 1.2e6, "Q2 revenue"),
+            fmt=Number(compact=True, prefix="$"),
+            orientation="vertical",
+            width=256,
+        )
+    )
+    texts = _texts(columns)
+    assert {"$1.2M", "+$62.4k", "+$49.2k", "$1.3M"} <= set(texts)
+    for el in columns.iter():
+        if el.tag.endswith("}text") and el.get("text-anchor") == "middle":
+            half = len("".join(el.itertext())) * float(el.attrib["font-size"]) * 0.6 / 2
+            assert half <= float(el.attrib["x"]) <= 256 - half
+
+
+def test_small_vertical_height_raises():
+    steps = [Step("a", 8.0), Step("b", -12.0)]  # clips past both domain bounds
+    with pytest.raises(SpecError, match="height"):
+        waterfall(steps, orientation="vertical", domain=(-2, 5), height=86)
 
 
 def test_fold_label_shows_gross_split_when_it_fits():

@@ -9,7 +9,7 @@ from numbers import Real
 from typing import Literal
 
 from coeftable.errors import SpecError
-from coeftable.format import Format, Number, _signed
+from coeftable.format import Format, Number, _formatted, _signed
 from coeftable.svg import (
     _CHAR_WIDTH_RATIO,
     _DASH_ARRAY,
@@ -52,9 +52,9 @@ _INSET = 4
 _CLIP_MARGIN = 10
 # Room above a vertical plot for the value label of a bar reaching the top.
 _VALUE_HEADROOM = 14
-# Smallest row pitch and vertical plot height an explicit `height` may leave.
+# Smallest row pitch and vertical value span an explicit `height` may leave.
 _MIN_ROW_PITCH = _LABEL_FONT + 2
-_MIN_PLOT_HEIGHT = 40
+_MIN_PLOT_SPAN = 16
 # The approximate glyph width can land a hair under a length it measured exactly.
 _FIT_SLACK = 1e-6
 
@@ -79,21 +79,20 @@ def _fit(text: str, room: float, font: float = _LABEL_FONT) -> str:
     return _clip_label(text, room + _FIT_SLACK, font)
 
 
-def _plain(fmt: Format, value: float) -> str:
-    text = fmt(value)
-    if not isinstance(text, str):
-        raise SpecError("fmt must return a str")
-    return text
+def _value_text(bar: Bar, fmt: Format, *, level: bool, room: float) -> str:
+    """Signed change for step-like bars, plain levels; judged inconclusive steps marked.
 
-
-def _value_text(bar: Bar, fmt: Format, *, level: bool) -> str:
-    """Signed change for step-like bars; levels plain; judged inconclusive steps marked."""
+    The number is never clipped: when it and the ``· ns`` marker overflow `room`, the
+    marker is dropped instead.
+    """
     if bar.kind in _LEVEL_KINDS or (level and bar.kind == "subtotal"):
-        return _plain(fmt, bar.value)
-    text = _signed(fmt, bar.value)
+        return _formatted(fmt, bar.value)
+    number = _signed(fmt, bar.value)
     if bar.kind == "step" and bar.role == "inconclusive" and bar.judged:
-        text = f"{text} \u00b7 ns"
-    return text
+        marked = f"{number} \u00b7 ns"
+        if _text_width(marked) <= room + _FIT_SLACK:
+            return marked
+    return number
 
 
 def _gross_text(bar: Bar, fmt: Format) -> str | None:
@@ -133,7 +132,7 @@ def _ticks(
         first = math.ceil(round(low / step, 9))
         last = math.floor(round(high / step, 9))
         values = [round(index * step, digits) + 0.0 for index in range(first, last + 1)]
-        ticks = [(value, _plain(fmt, value)) for value in values]
+        ticks = [(value, _formatted(fmt, value)) for value in values]
         texts = [text for _, text in ticks]
         distinct = all(a != b for a, b in pairwise(texts))
         if len(ticks) < 2 or (distinct and step * span / (high - low) >= room(texts)):
@@ -257,9 +256,10 @@ def _horizontal(
 
     label_cap = width / 2
     labels = _labels(layout, fmt, label_cap - _COLUMN_GAP)
-    values = [_value_text(bar, fmt, level=level) for bar in bars]
+    values = [_value_text(bar, fmt, level=level, room=width / 4 - _COLUMN_GAP) for bar in bars]
     label_col = min(max(map(_text_width, labels)) + _COLUMN_GAP, label_cap)
-    value_col = min(max(map(_text_width, values)) + _COLUMN_GAP, width / 4)
+    # Sized to the widest value, even past a quarter of the width: numbers never clip.
+    value_col = max(map(_text_width, values)) + _COLUMN_GAP
     over_low, over_high = _clipped_sides(layout)
     left = label_col + _INSET + (_CLIP_MARGIN if over_low else 0)
     right = width - value_col - _INSET - (_CLIP_MARGIN if over_high else 0)
@@ -306,7 +306,7 @@ def _horizontal(
             _text(
                 width,
                 centre + 4,
-                _fit(value, value_col - _COLUMN_GAP),
+                value,
                 _value_color(bar, theme),
                 anchor="end",
                 style=' font-weight="600"' if bar.kind in _CLOSING_KINDS else "",
@@ -402,14 +402,14 @@ def _vertical(
     if height is None:
         height = _VERTICAL_PLOT_HEIGHT + _VERTICAL_LABEL_BAND + footnote
     plot_height = height - _VERTICAL_LABEL_BAND - footnote
-    if plot_height < _MIN_PLOT_HEIGHT:
-        raise SpecError(
-            f"height ({height}) leaves {plot_height} px to plot; at least {_MIN_PLOT_HEIGHT} "
-            "are needed"
-        )
     over_low, over_high = _clipped_sides(layout)
     top = _VALUE_HEADROOM + _INSET + (_CLIP_MARGIN if over_high else 0)
     bottom = plot_height - _INSET - (_CLIP_MARGIN if over_low else 0)
+    if bottom - top < _MIN_PLOT_SPAN:
+        raise SpecError(
+            f"height ({height}) leaves {bottom - top:.0f} px for the value axis; "
+            f"at least {_MIN_PLOT_SPAN} are needed"
+        )
     domain = layout.domain
     low, high = domain
     project = _projector(domain, bottom, top)
@@ -475,11 +475,14 @@ def _vertical(
             )
         reach = _reach(bar)[1]
         value_y = project(_clamp(reach, domain)) - (_CLIP_MARGIN if reach > high else 0) - 4
+        value = _value_text(bar, fmt, level=level, room=column - 4)
+        # A whole number wider than its column shifts inward rather than leave the root.
+        half = _text_width(value) / 2
         parts.append(
             _text(
-                centre,
+                min(max(centre, half), width - half),
                 value_y,
-                _fit(_value_text(bar, fmt, level=level), column - 4),
+                value,
                 _value_color(bar, theme),
                 anchor="middle",
                 style=' font-weight="600"' if bar.kind in _CLOSING_KINDS else "",
@@ -649,8 +652,9 @@ def waterfall(
     steps
         `Step` entries in order, with optional `Subtotal` bars between them.
     observed_total
-        The measured total change; a gap from the sum of the steps that does not format
-        to zero under `fmt` becomes a residual step, so the total shows this value.
+        The measured total change, as a single number; per-draw observed totals are not
+        accepted. A gap from the sum of the steps that does not format to zero under
+        `fmt` becomes a residual step, so the total shows this value.
     residual_label
         Label of the residual step.
     total_interval

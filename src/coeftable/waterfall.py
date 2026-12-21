@@ -441,7 +441,7 @@ def _position(
 
 
 def _auto_domain(bars: Sequence[Bar], *, level: bool) -> tuple[float, float]:
-    """Round the bars' reach outward to tick steps; a level axis pads one step toward 0."""
+    """Round the bars' reach outward to half a tick step; a level axis pads a step toward 0."""
     values = [] if level else [0.0]
     for bar in bars:
         values.append(bar.end)
@@ -454,9 +454,11 @@ def _auto_domain(bars: Sequence[Bar], *, level: bool) -> tuple[float, float]:
         widen = max(abs(low) * 0.1, 1.0)
         low, high = low - widen, high + widen
     step = _nice_step(low, high)
-    digits = max(0, 1 - math.floor(math.log10(step)))
-    low = round(math.floor(low / step) * step, digits)
-    high = round(math.ceil(high / step) * step, digits)
+    half = step / 2
+    # A half step such as 0.125 needs one more decimal than its step.
+    digits = max(0, 2 - math.floor(math.log10(half)))
+    low = round(math.floor(low / half) * half, digits)
+    high = round(math.ceil(high / half) * half, digits)
     if level and low > 0:
         low = max(round(low - step, digits), 0.0)
     elif level and high < 0:

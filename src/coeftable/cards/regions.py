@@ -772,7 +772,8 @@ class Waterfall(Region):
 
     Takes the keywords of `coeftable.plots.waterfall` except ``theme`` and ``width``,
     which the card supplies, and renders exactly what it renders. Invalid entries
-    raise here, before the card is built.
+    raise here, before the card is built. ``observed_total`` is a single number;
+    per-draw observed totals are not accepted.
     """
 
     steps: Sequence[Step | Subtotal]
