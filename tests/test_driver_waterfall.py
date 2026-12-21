@@ -472,8 +472,8 @@ def test_draw_bars_are_means():
     # residual is 0, 0, 0, +2 pp.
     assert [bar.value for bar in bars] == pytest.approx([4.5, 5.5, 0.5, 10.5])
     # 90% whiskers: the 5% and 95% draws, re-centred on the running total.
-    assert [bar.interval for bar in bars] == pytest.approx(
-        [(4.0, 6.0), (8.5, 10.5), (10.0, 12.0), (10.0, 12.0)]
+    assert [bound for bar in bars for bound in bar.interval or ()] == pytest.approx(
+        [4.0, 6.0, 8.5, 10.5, 10.0, 12.0, 10.0, 12.0]
     )
 
     # Absolute: each draw scales by its own parent start, so A's steps are its level
