@@ -803,10 +803,12 @@ Conversion rate +3.4 pp, Avg order value -1.3 pp, total +6.1 pp. As with
 parent's change, the tree's wire contribution. `units="absolute"` gives it in
 the parent's own units (points × the parent's first level ÷ 100), and
 `units="level"` draws those absolute steps on a level axis from the first
-level to the last, with bars labelled by `period_label`. `fmt` formats the
-steps either way, so choose one that matches `units`. `subtotals={"Funnel":
-"conversion"}` adds a subtotal after a child; `orientation`, `order`,
-`max_steps`, `ci`, `domain` and `tooltip` work as for `waterfall`.
+level to an end bar at the first level plus the total, with bars labelled by
+`period_label`. The end bar is the last level except for a `×` breakout
+within tolerance (below). `fmt` formats the steps either way, so choose one
+that matches `units`. `subtotals={"Funnel": "conversion"}` adds a subtotal
+after a child; `orientation`, `order`, `max_steps`, `ci`, `domain` and
+`tooltip` work as for `waterfall`.
 
 **Same numbers as the tree.** Without `intervals` or `samples`, the step
 values, their colours and the `×` gap badge equal `DriverTree`'s wire
@@ -814,12 +816,14 @@ contributions, node colours and badge for the same breakout. (With only two
 observations, which `DriverTree` does not accept, a step is coloured by its
 child's own change.) One difference: the tree adds an "Unattributed" card to a
 `+` breakout only when the children miss the parent by more than 0.5% of its
-level (averaged over the periods), while the waterfall adds an "Unattributed"
-step whenever the gap does not format to zero under `fmt`, so its total bar
-always shows the observed change. A `×` breakout never gets a residual step:
-past 0.5% it gets the gap badge, as in the tree, and within 0.5% the total bar
-is the change the children imply, so the headline percent can differ from it
-by under 0.5%.
+level, averaged over the periods or at either endpoint, whichever is larger.
+The waterfall adds an "Unattributed" step whenever the gap does not format to
+zero under `fmt`, so for a `+` breakout its total bar always equals the
+observed change. A `×` breakout never gets a residual step. Past that 0.5%
+tolerance it gets the gap badge, as in the tree, and the total bar equals the
+observed change. Within the tolerance the total bar is the change the
+children imply, and each endpoint may miss the parent by up to 0.5%, so the
+headline percent can differ from the total bar by up to about 1 pp.
 
 `intervals={"sessions": (2.1, 5.8)}` adds whiskers per child, in `units`; a
 child with an interval is coloured by it, and one without keeps the tree's
@@ -830,12 +834,13 @@ arithmetic (whether a `×` identity holds is decided once, from `series`);
 bars are means and whiskers are quantiles, coloured as the draws imply, so
 they can differ from the tree's wire colours. With `units="level"` the start
 bar is the parent's observed first level from `series`, and the end bar is
-that level plus the mean change across draws.
+that level plus the mean total across draws.
 
 Use `DriverTree` to explore: alternative breakouts behind a switcher, nested
 levels, per-card trends and the noise and trade-off checks. Use
 `DriverWaterfall` to present one breakout as a single bridge, such as Q1 to
-Q2, whose total reconciles with the observed change.
+Q2. Its total bar equals the observed change exactly for `+` breakouts and
+for `×` breakouts past the tolerance.
 
 ## Inspect plot values
 
@@ -910,10 +915,11 @@ an enabled tooltip raise `SpecError`.
 value per `Step`, in input order; subtotal, residual and total bars take none.
 Each value stays with its step through `order="magnitude"`. A folded step's
 extras are not shown: the fold bar lists its members with their values
-instead. Change bars also show their share of the total change and the
-running total they reach. `DriverWaterfall` takes one value per child of its
-breakout, lists each child's own percent change first, and labels the primary
-value "Contribution" unless `value_label` is set.
+instead. Change bars also show their share of the total change (omitted when
+the total change formats to zero) and the running total they reach.
+`DriverWaterfall` takes one value per child of its breakout, lists each
+child's own percent change first, and labels the primary value
+"Contribution" unless `value_label` is set.
 
 ```python
 import coeftable as ct
@@ -1193,7 +1199,7 @@ experimental.
 
 ## Driver-tree reports (experimental)
 
-`coeftable.graph.DriverTree` builds a whole report over the metric-tree
+`coeftable.graph.DriverTree` assembles a whole report over the metric-tree
 layer: give it level series and a decomposition per parent, and it builds the
 cards, wires, and layout itself, plus three opt-in honesty checks a hand-built
 `MetricTree` graph would otherwise have to redo per node. `DriverWaterfall`
