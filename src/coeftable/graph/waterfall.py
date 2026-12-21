@@ -121,15 +121,33 @@ def _multiplicative_delta(parent_series: tuple[float, ...]) -> float:
 
 
 def _subtotals_after(
-    subtotals: Mapping[str, str], breakout: Breakout
+    subtotals: Mapping[str, str],
+    breakout: Breakout,
+    *,
+    order: str,
+    max_steps: int | None,
 ) -> dict[str, tuple[str, ...]]:
-    """Group subtotal labels by the child they follow, refusing unknown children."""
+    """Group subtotal labels by the child they follow, refusing placements that cannot draw.
+
+    A subtotal needs the given order (sorting or folding would move steps across it) and
+    a step after it (after the last child it would repeat the total).
+    """
+    if subtotals and (order == "magnitude" or max_steps is not None):
+        raise SpecError(
+            "DriverWaterfall.subtotals need the given order: they cannot be combined with "
+            "order='magnitude' or max_steps"
+        )
     after: dict[str, list[str]] = {}
     for label, child in subtotals.items():
         if child not in breakout.children:
             raise SpecError(
                 f"DriverWaterfall.subtotals[{label!r}] names {child!r}, which is not a "
                 f"child of breakout {breakout.key!r}"
+            )
+        if child == breakout.children[-1]:
+            raise SpecError(
+                f"DriverWaterfall.subtotals[{label!r}] follows the last child {child!r}; "
+                "the total bar already closes the chart there"
             )
         after.setdefault(child, []).append(label)
     return {child: tuple(labels) for child, labels in after.items()}
@@ -144,6 +162,8 @@ def _bridge(
     *,
     units: Units,
     subtotals: Mapping[str, str],
+    order: str,
+    max_steps: int | None,
     intervals: Mapping[str, tuple[float, float]] | None,
     direction: Direction,
     period_label: Callable[[float], str],
@@ -176,15 +196,17 @@ def _bridge(
     )
     # Percentage points of the parent's change, or that many hundredths of its start.
     scale = 1.0 if units == "percent" else first / 100.0
-    after = _subtotals_after(subtotals, breakout)
+    after = _subtotals_after(subtotals, breakout, order=order, max_steps=max_steps)
     entries: list[Step | Subtotal] = []
     for child, share in zip(breakout.children, shares, strict=True):
+        # A child with an interval is judged by it; one without keeps the tree's role.
+        interval = None if intervals is None else intervals.get(child)
         entries.append(
             Step(
                 titles[child],
                 value=share * scale,
-                interval=None if intervals is None else intervals.get(child),
-                role=roles[child] if intervals is None else None,
+                interval=interval,
+                role=roles[child] if interval is None else None,
             )
         )
         entries.extend(Subtotal(label) for label in after.get(child, ()))
@@ -347,8 +369,8 @@ def DriverWaterfall(  # noqa: PLR0913
     subtotals
         Subtotal label to the child it follows, e.g. ``{"Funnel": "conversion"}``.
     intervals
-        Whiskers per child id, in `units`. With intervals, step colours follow the
-        intervals rather than the tree's roles.
+        Whiskers per child id, in `units`. A child with an interval is coloured by it;
+        a child without one keeps the tree's role.
     level_fmt
         Formats the parent's two levels in the subtitle.
     direction
@@ -405,6 +427,8 @@ def DriverWaterfall(  # noqa: PLR0913
         x,
         units=units,
         subtotals=subtotals,
+        order=order,
+        max_steps=max_steps,
         intervals=intervals,
         direction=direction,
         period_label=period_label,

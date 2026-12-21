@@ -107,6 +107,7 @@ def _bars(
     units: Units = "percent",
     period_label: Callable[[float], str] = default_period_label,
     subtotals: Mapping[str, str] | None = None,
+    intervals: Mapping[str, tuple[float, float]] | None = None,
 ) -> tuple[Bar, ...]:
     """Lay out the builder's decomposition the way `DriverWaterfall` hands it on."""
     series, titles, parent, breakout, x = case
@@ -118,7 +119,9 @@ def _bars(
         x,
         units=units,
         subtotals=subtotals or {},
-        intervals=None,
+        order="given",
+        max_steps=None,
+        intervals=intervals,
         direction="higher_is_better",
         period_label=period_label,
     )
@@ -305,6 +308,34 @@ def test_units():
     assert bars[0].value == 100.0
     assert bars[-1].value == pytest.approx(121.0)
 
+    # The card itself draws the level bridge, start and end bars named by period.
+    card = _card(
+        product, fmt=Number(decimals=1), units="level", period_label=_quarter, tooltip=Tooltip()
+    )
+    points = {
+        point["x_text"]: point["value_text"]
+        for point in _payload(_svg(card))["traces"][0]["points"]
+    }
+    assert (points["Q1"], points["Q2"]) == ("200.0", "242.0")
+
+
+def test_intervals_judge_their_own_child_and_others_keep_the_tree_role():
+    # The tree calls child2 (+0.3 pp, noisy) inconclusive and child1 (+16.7 pp) favorable.
+    case = _noisy()
+    full = {"child1": (10.0, 20.0), "child2": (0.1, 0.5)}
+    steps = [bar for bar in _bars(case, intervals=full) if bar.kind == "step"]
+    assert [bar.role for bar in steps] == ["favorable", "favorable"]
+    root = ET.fromstring(_svg(_card(case, intervals=full)))  # noqa: S314 - generated SVG
+    assert len([el for el in root.iter() if el.get("class") == "ct-wf-whisker"]) == 2
+
+    partial = {"child1": (-1.0, 30.0)}
+    steps = [bar for bar in _bars(case, intervals=partial) if bar.kind == "step"]
+    # child1's interval spans zero; child2 has none, so it keeps the tree's verdict.
+    assert [bar.role for bar in steps] == ["inconclusive", "inconclusive"]
+    texts = _texts(_svg(_card(case, intervals=partial)))
+    assert "+16.7% \u00b7 ns" in texts
+    assert "+0.3% \u00b7 ns" in texts
+
 
 def test_subtotals_and_tooltips():
     case = _two_point((100.0, 112.0), [(60.0, 64.0), (40.0, 43.0), (0.0, 5.0)], "+")
@@ -318,9 +349,6 @@ def test_subtotals_and_tooltips():
         ("total", "Total change"),
     ]
     assert [bars[1].value, bars[3].value] == pytest.approx([4.0, 7.0])
-
-    with pytest.raises(SpecError, match="subtotals"):
-        _card(case, subtotals={"Funnel": "nope"})
 
     note = TooltipValues("Note", ("x", "y", "z"))
     card = _card(case, tooltip=Tooltip(), tooltip_values=(note,))
@@ -340,6 +368,22 @@ def test_subtotals_and_tooltips():
 
     with pytest.raises(SpecError, match="tooltip_values"):
         _card(case, tooltip=Tooltip(), tooltip_values=(TooltipValues("Note", ("x", "y")),))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"subtotals": {"Funnel": "nope"}},
+        {"subtotals": {"Funnel": "c"}},
+        {"subtotals": {"Funnel": "a"}, "order": "magnitude"},
+        {"subtotals": {"Funnel": "a"}, "max_steps": 2},
+    ],
+    ids=["unknown_child", "last_child", "magnitude_order", "max_steps"],
+)
+def test_subtotals_refused_where_they_cannot_draw(kwargs):
+    case = _two_point((100.0, 112.0), [(60.0, 64.0), (40.0, 43.0), (0.0, 5.0)], "+")
+    with pytest.raises(SpecError, match=r"^DriverWaterfall\.subtotals"):
+        _card(case, **kwargs)
 
 
 def test_card_header():

@@ -505,6 +505,20 @@ def _reserve_residual_id(
     resid_ids[resid_id] = pair
 
 
+def _identity_check(
+    parent_series: Sequence[float], children_series: Sequence[Sequence[float]], op: Op
+) -> tuple[float, bool]:
+    """Return a decomposition's identity gap and whether the identity holds.
+
+    The one place the `RESIDUAL_WARN` rule lives: the gap badge, the injected residual
+    and implied-identity scaling all key off this same combined gap, so a mismatch large
+    enough to change the scaling always surfaces a badge or residual too. Never raises
+    on a large gap; `_checked_gap` adds the `RESIDUAL_FAIL` refusal.
+    """
+    gap = combined_identity_gap(parent_series, children_series, op)
+    return gap, gap <= RESIDUAL_WARN
+
+
 def _checked_gap(
     parent: str,
     breakout: Breakout,
@@ -518,14 +532,13 @@ def _checked_gap(
     gets the badge text (an additive one gets a residual instead, so `None`). A gap
     past `RESIDUAL_FAIL` refuses the breakout, naming the parent by `title`.
     """
-    gap = combined_identity_gap(parent_series, children_series, _resolved_op(breakout))
+    gap, identity_holds = _identity_check(parent_series, children_series, _resolved_op(breakout))
     if gap > RESIDUAL_FAIL:
         coverage = (1.0 - gap) * 100.0
         raise SpecError(
             f"breakout {breakout.key!r} on {parent!r} explains {coverage:.1f}% of "
             f"{title!r}; a decomposition explaining under 80% is not a decomposition"
         )
-    identity_holds = gap <= RESIDUAL_WARN
     badge = None if identity_holds or breakout.op == "+" else f"{breakout.key} gap {gap:.0%}"
     return gap, identity_holds, badge
 
@@ -737,16 +750,11 @@ def _compute_contributions(
                 parent_delta, identity_holds = math.nan, True
             else:
                 parent_delta = endpoint_interval(parent_series)[0]
-                # Consistency rule: implied-identity scaling and the gap badge
-                # (`_apply_breakout_honesty`) are keyed off the *same*
-                # `combined_identity_gap` value (see its own final-rule
-                # comment), not two different discrepancy measures.
-                # Implied-identity scaling is picked only when that combined
-                # gap is small enough that no badge renders, so any mismatch
-                # large enough to trigger the `parent_delta / total_sum`
-                # fallback always surfaces the gap indicator too.
-                gap = combined_identity_gap(parent_series, children_series, "x")
-                identity_holds = gap <= RESIDUAL_WARN
+                # The same rule as the gap badge (`_identity_check`), so any
+                # mismatch large enough to trigger the `parent_delta / total_sum`
+                # fallback always surfaces the badge too. Not `_checked_gap`: this
+                # never refuses, that is the honesty pass's job.
+                _, identity_holds = _identity_check(parent_series, children_series, "x")
             shares = _breakout_contributions(
                 op,
                 parent_series[0],
