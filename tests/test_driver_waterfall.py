@@ -108,6 +108,7 @@ def _bars(
     period_label: Callable[[float], str] = default_period_label,
     subtotals: Mapping[str, str] | None = None,
     intervals: Mapping[str, tuple[float, float]] | None = None,
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None = None,
 ) -> tuple[Bar, ...]:
     """Lay out the builder's decomposition the way `DriverWaterfall` hands it on."""
     series, titles, parent, breakout, x = case
@@ -122,6 +123,7 @@ def _bars(
         order="given",
         max_steps=None,
         intervals=intervals,
+        samples=samples,
         direction="higher_is_better",
         period_label=period_label,
     )
@@ -404,6 +406,169 @@ def test_card_header():
     kinds = [el.get("data-kind") for el in root.iter() if el.get("data-kind")]
     assert "residual" not in kinds
     assert "Unattributed" not in _texts(_svg(gapped))
+
+
+def _constant_draws(case: _Case, count: int = 50) -> dict[str, tuple[list[float], list[float]]]:
+    """Every node's observed first and last level, repeated as `count` joint draws."""
+    series, _, parent, breakout, _ = case
+    return {
+        node: ([series[node][0]] * count, [series[node][-1]] * count)
+        for node in (parent, *breakout.children)
+    }
+
+
+@pytest.mark.parametrize(
+    ("factory", "units"),
+    [
+        (_short, "percent"),
+        (_short, "absolute"),
+        (_short, "level"),
+        (_mult_gap, "percent"),
+        (_mult_gap, "absolute"),
+        (_exact_product, "level"),
+    ],
+    ids=["plus", "plus_absolute", "plus_level", "times", "times_absolute", "times_level"],
+)
+def test_constant_draws_match_point_path(factory, units):
+    case = factory()
+    point = _bars(case, units=units)
+    drawn = _bars(case, units=units, samples=_constant_draws(case))
+    assert [(bar.kind, bar.label) for bar in drawn] == [(bar.kind, bar.label) for bar in point]
+    assert [bar.value for bar in drawn] == pytest.approx([bar.value for bar in point])
+    for bar in drawn:
+        if bar.kind == "level_start":
+            continue
+        assert bar.interval is not None
+        assert bar.interval[0] == pytest.approx(bar.interval[1])
+
+
+type _Samples = dict[str, tuple[tuple[float, ...], tuple[float, ...]]]
+
+
+def _drawn_plus() -> tuple[_Case, _Samples]:
+    """A two-point ``+`` split with four joint draws of each node's endpoints.
+
+    Draw 3's parent ends one above its children's sum, so it alone has a gap.
+    """
+    case = _two_point((100.0, 110.0), [(60.0, 64.0), (40.0, 46.0)], "+")
+    samples: _Samples = {
+        "p": ((100.0, 200.0, 100.0, 50.0), (110.0, 220.0, 112.0, 55.0)),
+        "a": ((60.0, 120.0, 60.0, 30.0), (64.0, 128.0, 66.0, 32.0)),
+        "b": ((40.0, 80.0, 40.0, 20.0), (46.0, 92.0, 46.0, 22.0)),
+    }
+    return case, samples
+
+
+def test_draw_bars_are_means():
+    case, samples = _drawn_plus()
+    bars = _bars(case, samples=samples)
+    assert [(bar.kind, bar.label) for bar in bars] == [
+        ("step", "A"),
+        ("step", "B"),
+        ("residual", "Unattributed"),
+        ("total", "Total change"),
+    ]
+    # A: 4, 4, 6, 4 pp; B: 6, 6, 6, 4 pp; parent: +10, +10, +12, +10%, so the
+    # residual is 0, 0, 0, +2 pp.
+    assert [bar.value for bar in bars] == pytest.approx([4.5, 5.5, 0.5, 10.5])
+    # 90% whiskers: the 5% and 95% draws, re-centred on the running total.
+    assert [bar.interval for bar in bars] == pytest.approx(
+        [(4.0, 6.0), (8.5, 10.5), (10.0, 12.0), (10.0, 12.0)]
+    )
+
+    # Absolute: each draw scales by its own parent start, so A's steps are its level
+    # changes 4, 8, 6, 2 (not 4, 4, 6, 4 at the observed start of 100).
+    bars = _bars(case, units="absolute", samples=samples)
+    assert [bar.value for bar in bars] == pytest.approx([5.0, 6.5, 0.25, 11.75])
+    assert bars[0].interval == pytest.approx((2.0, 8.0))
+
+    card = _card(case, samples=samples)
+    root = ET.fromstring(_svg(card))  # noqa: S314 - generated SVG
+    assert len([el for el in root.iter() if el.get("class") == "ct-wf-whisker"]) == 4
+    assert "90% interval" in "".join(root.itertext())
+
+
+def test_identity_decision_fixed_by_observed_series():
+    children = {"a": ((10.0,) * 4, (11.0,) * 4), "b": ((10.0,) * 4, (11.0,) * 4)}
+
+    # The observed product is exact, so every draw takes the identity-implied +21%,
+    # split evenly, even draws whose parent misses the product by 9% and 11%.
+    holds = _two_point((100.0, 121.0), [(10.0, 11.0), (10.0, 11.0)], "x")
+    ends = (121.0, 133.1, 108.9, 121.0)
+    for end in (133.1, 108.9):
+        assert combined_identity_gap((100.0, end), [(10.0, 11.0)] * 2, "x") > RESIDUAL_WARN
+    bars = _bars(holds, samples={"p": ((100.0,) * 4, ends)} | children)
+    assert [bar.value for bar in bars] == pytest.approx([10.5, 10.5, 21.0])
+
+    # The observed parent misses by 7%, so every draw spreads its own parent change,
+    # even though each draw's 121.5 is within RESIDUAL_WARN of the product.
+    misses = _two_point((100.0, 130.0), [(10.0, 11.0), (10.0, 11.0)], "x")
+    assert combined_identity_gap((100.0, 121.5), [(10.0, 11.0)] * 2, "x") <= RESIDUAL_WARN
+    bars = _bars(misses, samples={"p": ((100.0,) * 4, (121.5,) * 4)} | children)
+    assert [bar.value for bar in bars] == pytest.approx([10.75, 10.75, 21.5])
+
+
+def _without(samples: dict, node: str) -> dict:
+    return {key: value for key, value in samples.items() if key != node}
+
+
+@pytest.mark.parametrize(
+    ("op", "edit", "kwargs", "match"),
+    [
+        ("+", lambda s: _without(s, "b"), {}, r"samples is missing \['b'\]"),
+        ("+", lambda s: _without(s, "p"), {}, r"samples is missing \['p'\]"),
+        ("+", lambda s: s | {"a": ((60.0,) * 3, (64.0,) * 4)}, {}, "same number of draws"),
+        ("+", lambda s: s | {"b": ((40.0,) * 3, (46.0,) * 3)}, {}, "same number of draws"),
+        (
+            "+",
+            lambda s: s | {"a": ((60.0,) * 4, (64.0, float("nan"), 64.0, 64.0))},
+            {},
+            r"\['a'\]\[1\]\[1\] must be a finite",
+        ),
+        (
+            "+",
+            lambda s: s | {"p": ((100.0, 0.0, 100.0, 100.0), (110.0,) * 4)},
+            {},
+            r"\['p'\] start draw 1 is 0",
+        ),
+        ("+", lambda s: s | {"a": (60.0, 64.0)}, {}, r"samples\['a'\]\[0\] must be a sequence"),
+        (
+            "x",
+            lambda s: s | {"b": ((10.0,) * 4, (10.0, 10.0, -1.0, 10.0))},
+            {},
+            r"samples\['b'\] draw 2 must be positive",
+        ),
+        (
+            "x",
+            lambda s: s | {"p": ((0.0, 100.0, 100.0, 100.0), (110.0,) * 4)},
+            {},
+            r"samples\['p'\] draw 0 must be positive",
+        ),
+        ("+", lambda s: s, {"intervals": {"a": (1.0, 2.0)}}, "cannot be combined"),
+        ("+", lambda s: s, {"total_interval": (1.0, 2.0)}, "cannot be combined"),
+        ("+", lambda s: [("p", s["p"])], {}, "samples must be a mapping"),
+    ],
+    ids=[
+        "missing_child",
+        "missing_parent",
+        "unequal_endpoints",
+        "unequal_nodes",
+        "non_finite",
+        "zero_plus_parent_start",
+        "not_a_pair",
+        "non_positive_times_child",
+        "non_positive_times_parent",
+        "with_intervals",
+        "with_total_interval",
+        "not_a_mapping",
+    ],
+)
+def test_draw_validation(op, edit, kwargs, match):
+    children = [(60.0, 64.0), (40.0, 46.0)] if op == "+" else [(10.0, 11.0), (10.0, 10.0)]
+    case = _two_point((100.0, 110.0), children, op)
+    samples = {node: tuple((value,) * 4 for value in levels) for node, levels in case[0].items()}
+    with pytest.raises(SpecError, match=match):
+        _card(case, samples=edit(samples), **kwargs)
 
 
 def _broken() -> _Case:

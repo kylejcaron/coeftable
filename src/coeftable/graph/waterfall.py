@@ -3,9 +3,11 @@
 The second composition root next to ``driver_tree.py``. It runs ``DriverTree``'s own
 input prelude and arithmetic on a single breakout, so validation, messages, step
 values, roles and the gap badge are the tree's, then hands the decomposition to the
-waterfall emitter's public inputs (``Step`` entries, ``observed_total``, ``Subtotal``,
+waterfall emitter's inputs (``Step`` entries, ``observed_total``, ``Subtotal``,
 ``Level``, tooltip extras) and draws it with the same layout and renderer as
-``coeftable.plots.waterfall``.
+``coeftable.plots.waterfall``. With joint draws the arithmetic runs once per draw, and
+a ``+`` breakout's observed change reaches the layout as a per-draw vector, a form the
+public emitter does not accept.
 """
 
 from __future__ import annotations
@@ -42,9 +44,11 @@ from coeftable.graph.honesty import _percent, endpoint_interval, log_ratio
 from coeftable.graph.timeline import default_period_label
 from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
 from coeftable.tooltips import Tooltip, TooltipValues
-from coeftable.waterfall import Level, Step, Subtotal, layout_waterfall
+from coeftable.waterfall import Level, Step, Subtotal, _draws, layout_waterfall
 
 type Units = Literal["percent", "absolute", "level"]
+# A node's start and end draws, index-aligned with every other node's.
+type _Endpoints = tuple[tuple[float, ...], tuple[float, ...]]
 
 _UNITS: tuple[Units, ...] = ("percent", "absolute", "level")
 _RESIDUAL_LABEL = "Unattributed"
@@ -63,7 +67,8 @@ class _Bridge:
     entries
         A `Step` per child in breakout order, with `Subtotal`s after their child.
     observed_total
-        The parent's observed change in the chosen units (``+`` only), or None.
+        The parent's observed change in the chosen units (``+`` only), one per draw with
+        joint draws, or None.
     start
         The level-axis start (``units="level"``), or None.
     op
@@ -81,7 +86,7 @@ class _Bridge:
     """
 
     entries: tuple[Step | Subtotal, ...]
-    observed_total: float | None
+    observed_total: float | tuple[float, ...] | None
     start: Level | None
     op: Op
     gap_badge: str | None
@@ -106,18 +111,102 @@ def _node_roles(
     return roles
 
 
-def _multiplicative_delta(parent_series: tuple[float, ...]) -> float:
-    """Return the parent's percent change for ``×`` attribution; refuse a non-positive one.
+def _check_multiplicative_parent(parent_series: tuple[float, ...]) -> None:
+    """Refuse a parent without a log change for ``×`` attribution, as `DriverTree` does.
 
-    With three or more observations this is `DriverTree`'s own `endpoint_interval`; with
-    two it is the same log change, behind the same positivity check and message.
+    With three or more observations this is `DriverTree`'s own `endpoint_interval`
+    check; with two, the same positivity check and message on both endpoints.
     """
     if len(parent_series) >= 3:
-        return endpoint_interval(parent_series)[0]
-    start, end = parent_series
-    if start <= 0.0 or end <= 0.0:
+        endpoint_interval(parent_series)
+    elif min(parent_series) <= 0.0:
         raise SpecError("series values must be finite and positive")
-    return _percent(log_ratio(end, start))
+
+
+def _joint_draws(
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]],
+    parent: str,
+    breakout: Breakout,
+    op: Op,
+) -> dict[str, _Endpoints]:
+    """Validate the parent's and each child's start and end draws.
+
+    Every node needs the same number of draws at both endpoints. A ``×`` breakout takes
+    logs of every draw, so each must be positive; a ``+`` one divides by the parent's
+    start draws, so none may be zero.
+    """
+    nodes = (parent, *breakout.children)
+    missing = [node for node in nodes if node not in samples]
+    if missing:
+        raise SpecError(
+            f"DriverWaterfall.samples is missing {missing}: it needs start and end draws "
+            f"for {parent!r} and every child of breakout {breakout.key!r}"
+        )
+    draws: dict[str, _Endpoints] = {}
+    count: int | None = None
+    for node in nodes:
+        name = f"DriverWaterfall.samples[{node!r}]"
+        pair: object = samples[node]
+        if isinstance(pair, (str, bytes)) or not isinstance(pair, Sequence) or len(pair) != 2:
+            raise SpecError(f"{name} must be a (start draws, end draws) pair")
+        starts = _draws(pair[0], name=f"{name}[0]")
+        ends = _draws(pair[1], name=f"{name}[1]")
+        if count is None:
+            count = len(starts)
+            if not count:
+                raise SpecError(f"{name} must contain at least one draw")
+        if len(starts) != count or len(ends) != count:
+            raise SpecError(
+                "DriverWaterfall.samples must hold the same number of draws for every node "
+                f"and endpoint: {parent!r} has {count}, {node!r} has {len(starts)} start "
+                f"and {len(ends)} end draws"
+            )
+        for index, (start, end) in enumerate(zip(starts, ends, strict=True)):
+            if op == "x" and (start <= 0.0 or end <= 0.0):
+                raise SpecError(
+                    f"{name} draw {index} must be positive for a \u00d7 breakout "
+                    f"(start {start:g}, end {end:g})"
+                )
+            if op == "+" and node == parent and start == 0.0:
+                raise SpecError(
+                    f"{name} start draw {index} is 0; a + breakout's contributions are "
+                    "shares of the parent's start"
+                )
+        draws[node] = (starts, ends)
+    return draws
+
+
+def _draw_contributions(
+    op: Op,
+    parent: _Endpoints,
+    children: Sequence[_Endpoints],
+    *,
+    units: Units,
+    identity_holds: bool,
+) -> tuple[tuple[tuple[float, ...], ...], tuple[float, ...]]:
+    """Return each child's contribution per draw in `units`, and the parent's change per draw.
+
+    Draw *i* runs `DriverTree`'s arithmetic on draw *i* of every node. A ``×`` breakout
+    spreads that draw's parent log change under the identity decision made once on the
+    observed series; absolute units scale by that draw's own parent start.
+    """
+    rows: list[tuple[float, ...]] = []
+    changes: list[float] = []
+    for index, (start, end) in enumerate(zip(*parent, strict=True)):
+        change = (end - start) / start * 100.0
+        shares = _breakout_contributions(
+            op,
+            start,
+            _percent(log_ratio(end, start)) if op == "x" else change,
+            [starts[index] for starts, _ in children],
+            [ends[index] for _, ends in children],
+            identity_holds=identity_holds,
+        )
+        # Percentage points of the parent's change, or that many hundredths of its start.
+        scale = 1.0 if units == "percent" else start / 100.0
+        rows.append(tuple(share * scale for share in shares))
+        changes.append(change if units == "percent" else end - start)
+    return tuple(zip(*rows, strict=True)), tuple(changes)
 
 
 def _subtotals_after(
@@ -165,10 +254,14 @@ def _bridge(
     order: str,
     max_steps: int | None,
     intervals: Mapping[str, tuple[float, float]] | None,
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None,
     direction: Direction,
     period_label: Callable[[float], str],
 ) -> _Bridge:
-    """Decompose `parent`'s change over `breakout` with `DriverTree`'s own arithmetic."""
+    """Decompose `parent`'s change over `breakout` with `DriverTree`'s own arithmetic.
+
+    Without `samples` the observed first and last levels are the one draw.
+    """
     x_values, _, _ = _prepare_x(x, name="DriverWaterfall.x", minimum=2)
     breakout_map = _build_breakout_map({parent: (breakout,)})
     topology = _build_topology(breakout_map)
@@ -180,40 +273,47 @@ def _bridge(
     roles = _node_roles(topology.node_order, node_series, direction)
     parent_series = node_series[parent]
     children_series = [node_series[child] for child in breakout.children]
+    # Decided once on the observed series and reused for every draw.
     _, identity_holds, gap_badge = _checked_gap(
         parent, breakout, parent_series, children_series, titles[parent]
     )
-    # `_checked_gap` has refused a zero parent level, so the start divides safely.
+    if op == "x":
+        _check_multiplicative_parent(parent_series)
     first, last = parent_series[0], parent_series[-1]
-    observed = (last - first) / first * 100.0
-    shares = _breakout_contributions(
+    # `_checked_gap` has refused a zero parent level, so the observed start divides safely.
+    draws = (
+        {node: ((values[0],), (values[-1],)) for node, values in node_series.items()}
+        if samples is None
+        else _joint_draws(samples, parent, breakout, op)
+    )
+    contributions, changes = _draw_contributions(
         op,
-        first,
-        _multiplicative_delta(parent_series) if op == "x" else observed,
-        [values[0] for values in children_series],
-        [values[-1] for values in children_series],
+        draws[parent],
+        [draws[child] for child in breakout.children],
+        units=units,
         identity_holds=identity_holds,
     )
-    # Percentage points of the parent's change, or that many hundredths of its start.
-    scale = 1.0 if units == "percent" else first / 100.0
     after = _subtotals_after(subtotals, breakout, order=order, max_steps=max_steps)
     entries: list[Step | Subtotal] = []
-    for child, share in zip(breakout.children, shares, strict=True):
-        # A child with an interval is judged by it; one without keeps the tree's role.
-        interval = None if intervals is None else intervals.get(child)
-        entries.append(
-            Step(
+    for child, values in zip(breakout.children, contributions, strict=True):
+        if samples is not None:
+            # Judged by its own draws' interval.
+            step = Step(titles[child], samples=values)
+        else:
+            # A child with an interval is judged by it; one without keeps the tree's role.
+            interval = None if intervals is None else intervals.get(child)
+            step = Step(
                 titles[child],
-                value=share * scale,
+                value=values[0],
                 interval=interval,
                 role=roles[child] if interval is None else None,
             )
-        )
+        entries.append(step)
         entries.extend(Subtotal(label) for label in after.get(child, ()))
     periods = (period_label(x_values[0]), period_label(x_values[-1]))
     observed_total = None
     if op == "+":
-        observed_total = observed if units == "percent" else last - first
+        observed_total = changes[0] if samples is None else changes
     return _Bridge(
         entries=tuple(entries),
         observed_total=observed_total,
@@ -239,6 +339,8 @@ def _validate_inputs(
     units: object,
     subtotals: object,
     intervals: object,
+    total_interval: object,
+    samples: object,
     level_fmt: object,
     direction: object,
     period_label: object,
@@ -266,6 +368,14 @@ def _validate_inputs(
             raise SpecError(
                 f"DriverWaterfall.intervals names {unknown}, which are not children of "
                 f"breakout {breakout.key!r}"
+            )
+    if samples is not None:
+        if not isinstance(samples, Mapping):
+            raise SpecError("DriverWaterfall.samples must be a mapping or None")
+        if intervals is not None or total_interval is not None:
+            raise SpecError(
+                "DriverWaterfall.samples give their own intervals; they cannot be combined "
+                "with intervals or total_interval"
             )
     if not callable(level_fmt):
         raise SpecError("DriverWaterfall.level_fmt must be callable")
@@ -318,6 +428,7 @@ def DriverWaterfall(  # noqa: PLR0913
     subtotals: Mapping[str, str] = _NO_SUBTOTALS,
     intervals: Mapping[str, tuple[float, float]] | None = None,
     total_interval: tuple[float, float] | None = None,
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None = None,
     ci: float = 0.90,
     ci_label: str | None = None,
     level_fmt: Format = _LEVEL_FORMAT,
@@ -336,14 +447,14 @@ def DriverWaterfall(  # noqa: PLR0913
 
     Takes `DriverTree`'s ``series``, ``titles``, ``fmt`` and ``x``, plus one parent and
     one of its breakouts, and draws each child's contribution to the parent's change as
-    a step. Without ``intervals`` the steps, their roles and the ``×`` gap badge equal
-    the tree's wire contributions, node roles and badge for the same breakout, including
-    an inferred operator (``Breakout(op=None)``). One documented difference: an additive
-    breakout whose children do not add up to the parent's change gets an
-    ``"Unattributed"`` step whenever the gap does not format to zero under ``fmt``, even
-    below the tree's ``RESIDUAL_WARN``, so the total bar always shows the observed
-    change. A ``×`` breakout gets no such step; its total is the sum of the scaled log
-    shares.
+    a step. Without ``intervals`` or ``samples`` the steps, their roles and the ``×`` gap
+    badge equal the tree's wire contributions, node roles and badge for the same
+    breakout, including an inferred operator (``Breakout(op=None)``). One documented
+    difference: an additive breakout whose children do not add up to the parent's change
+    gets an ``"Unattributed"`` step whenever the gap does not format to zero under
+    ``fmt``, even below the tree's ``RESIDUAL_WARN``, so the total bar always shows the
+    observed change. A ``×`` breakout gets no such step; its total is the sum of the
+    scaled log shares.
 
     Parameters
     ----------
@@ -362,8 +473,9 @@ def DriverWaterfall(  # noqa: PLR0913
     units
         ``"percent"``: percentage points of the parent's change (`DriverTree`'s
         contributions). ``"absolute"``: the parent's units (points × the parent's start
-        ÷ 100). ``"level"``: absolute steps on a level axis from the parent's first
-        level to its first level plus the total, labelled by `period_label`.
+        ÷ 100; with `samples`, each draw's own start). ``"level"``: absolute steps on a
+        level axis from the parent's first level to its first level plus the total,
+        labelled by `period_label`.
     orientation, order, max_steps, total_interval, ci, ci_label, total_label, domain
         As for `coeftable.plots.waterfall`.
     subtotals
@@ -371,6 +483,14 @@ def DriverWaterfall(  # noqa: PLR0913
     intervals
         Whiskers per child id, in `units`. A child with an interval is coloured by it;
         a child without one keeps the tree's role.
+    samples
+        Joint draws of the parent's and every child's first and last level, by node id:
+        ``(start draws, end draws)``. Draw *i* of every node must come from the same
+        posterior draw or bootstrap replicate; only equal lengths can be checked, and
+        independent draws give a plausible-looking but wrong total interval. Each draw
+        runs the tree's arithmetic (a ``×`` breakout's identity decision comes from
+        `series`); each bar is the mean of its draws, with whiskers at the `ci`
+        quantiles and the colour they imply. Not with `intervals` or `total_interval`.
     level_fmt
         Formats the parent's two levels in the subtitle.
     direction
@@ -412,6 +532,8 @@ def DriverWaterfall(  # noqa: PLR0913
         units=units,
         subtotals=subtotals,
         intervals=intervals,
+        total_interval=total_interval,
+        samples=samples,
         level_fmt=level_fmt,
         direction=direction,
         period_label=period_label,
@@ -430,6 +552,7 @@ def DriverWaterfall(  # noqa: PLR0913
         order=order,
         max_steps=max_steps,
         intervals=intervals,
+        samples=samples,
         direction=direction,
         period_label=period_label,
     )
