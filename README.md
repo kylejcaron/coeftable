@@ -804,8 +804,9 @@ parent's change, the tree's wire contribution. `units="absolute"` gives it in
 the parent's own units (points × the parent's first level ÷ 100), and
 `units="level"` draws those absolute steps on a level axis from the first
 level to an end bar at the first level plus the total, with bars labelled by
-`period_label`. Without `samples`, the end bar is the last level except for a
-`×` breakout within tolerance (below). `fmt` formats the steps either way, so
+`period_label`. Without `samples`, the end bar is the last level (to within
+`fmt`'s rounding) except for a `×` breakout within tolerance (below). `fmt`
+formats the steps either way, so
 choose one that matches `units`. `subtotals={"Funnel": "conversion"}` adds a
 subtotal after a child; `orientation`, `order`, `max_steps`, `ci`, `domain`
 and `tooltip` work as for `waterfall`.
@@ -843,8 +844,8 @@ that level plus the mean total across draws.
 Use `DriverTree` to explore: alternative breakouts behind a switcher, nested
 levels, per-card trends and the noise and trade-off checks. Use
 `DriverWaterfall` to present one breakout as a single bridge, such as Q1 to
-Q2. Its total bar equals the observed change, to within `fmt`'s rounding, for
-`+` breakouts and for `×` breakouts past the tolerance.
+Q2. Without `samples`, its total bar equals the observed change, to within
+`fmt`'s rounding, for `+` breakouts and for `×` breakouts past the tolerance.
 
 ## Inspect plot values
 
