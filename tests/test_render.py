@@ -37,6 +37,33 @@ def table_data_with(metric: str, variant: str):
     )
 
 
+CSS_VAR = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*?))?\s*\)")
+
+
+def css_rule(html: str, selector: str) -> dict[str, str]:
+    """The declarations of `selector`'s first rule, as the table shows them.
+
+    A value that reads a custom property is given the value the table's
+    wrapper declares for it (or its fallback), so a theme colour compares
+    equal whether it is written into the rule or passed in a CSS variable.
+    """
+    wrapper_id = re.search(r'<div id="([\w-]+)"', html)
+    assert wrapper_id is not None, "table wrapper not found"
+    variables: dict[str, str] = {}
+    for body in re.findall(rf"#{wrapper_id[1]}\s*\{{([^}}]+)\}}", html):
+        variables.update(re.findall(r"(--[\w-]+)\s*:\s*([^;]+?)\s*;", body))
+
+    rule = re.search(re.escape(selector) + r"\s*\{([^}]+)\}", html)
+    assert rule is not None, f"{selector} rule not found in rendered CSS"
+    declarations = {}
+    for prop, value in re.findall(r"(?<![\w-])([a-z-]+)\s*:\s*([^;]+?)\s*;", rule[1]):
+        while (ref := CSS_VAR.search(value)) is not None:
+            name, fallback = ref.groups()
+            value = value[: ref.start()] + variables.get(name, fallback or "") + value[ref.end() :]
+        declarations[prop] = value.lower()
+    return declarations
+
+
 def test_gt_returns_a_great_tables_object():
     assert isinstance(table().gt(), GT)
 
@@ -176,10 +203,9 @@ def test_theme_colours_reach_the_html():
     theme = replace(MONO, surface="#17191d", text="#eeeeee")
     html = table().with_theme(theme).forest("Plot", of="Lift %").gt().as_raw_html()
     assert theme.color("favorable").lstrip("#").lower() in html.lower()
-    table_css = re.search(r"\.gt_table\s*\{([^}]+)\}", html)
-    assert table_css is not None
-    assert "background-color: #17191d" in table_css[1].lower()
-    assert "color: #eeeeee" in table_css[1].lower()
+    table_css = css_rule(html, ".gt_table")
+    assert table_css["background-color"] == "#17191d"
+    assert table_css["color"] == "#eeeeee"
 
 
 def test_repr_html_delegates_to_gt():
@@ -196,19 +222,15 @@ def test_textual_theme_uses_border_color_for_structural_borders():
     # Structural rules (table frame, table body, column labels, row
     # groups) must stay visible even though header_bg is a near-white
     # title banner -- they should resolve to border_color, not header_bg.
-    import re
-
     html = table(groups="area").with_theme(TEXTUAL).gt().as_raw_html()
     assert TEXTUAL.border_color is not None
     for selector in (".gt_table", ".gt_col_headings", ".gt_group_heading"):
-        match = re.search(re.escape(selector) + r" \{[^}]+\}", html)
-        assert match is not None, f"{selector} rule not found in rendered CSS"
-        assert TEXTUAL.border_color.lower() in match.group(0).lower(), (
-            f"{selector} does not use border_color"
-        )
-        assert TEXTUAL.header_bg.lower() not in match.group(0).lower(), (
-            f"{selector} still leaks header_bg"
-        )
+        rule = css_rule(html, selector)
+        for side in ("top", "bottom"):
+            assert rule[f"border-{side}-color"] == TEXTUAL.border_color.lower(), (
+                f"{selector} {side} border does not use border_color"
+            )
+        assert TEXTUAL.header_bg.lower() not in rule.values(), f"{selector} still leaks header_bg"
 
 
 def test_blue_theme_is_boxed():
