@@ -161,6 +161,19 @@ def test_wide_values_keep_the_plot_and_clip_labels(domain):
     assert any(text.startswith("A") and text.endswith("\u2026") for text in texts)
 
 
+@pytest.mark.parametrize(("width", "fits"), [(120, False), (190, False), (191, True)])
+def test_width_must_leave_a_label_glyph(width, fits):
+    # "+1,200,000,000.00" needs 120.2 px; a label needs one 6.6 px glyph plus an 8 px gap,
+    # beside a 25% plot and 4 px insets: 0.75 * width - 8 >= 134.8 from width 191.
+    steps = [Step("a", 1.2e9)]
+    if fits:
+        root = _root(waterfall(steps, fmt=Number(), width=width))
+        assert "a" in _texts(root)
+    else:
+        with pytest.raises(SpecError, match="width"):
+            waterfall(steps, fmt=Number(), width=width)
+
+
 def test_observed_total_is_a_single_number():
     with pytest.raises(SpecError, match="observed_total"):
         waterfall(USER_PATH, observed_total=[8.4])  # ty: ignore[invalid-argument-type]

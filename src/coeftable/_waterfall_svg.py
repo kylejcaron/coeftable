@@ -265,12 +265,14 @@ def _horizontal(
     spare = width * (1 - _MIN_PLOT_SHARE) - pad_low - pad_high
     numbers = [_value_text(bar, fmt, level=level, room=0.0) for bar in bars]
     needed = max(map(_text_width, numbers)) + _COLUMN_GAP
-    if needed > spare:
+    # Labels keep at least one glyph and its gap, so a clipped label never overruns the bars.
+    label_minimum = _text_width("x") + _COLUMN_GAP
+    if needed + label_minimum > spare + _FIT_SLACK:
         raise SpecError(
-            f"width ({width}) is too narrow for whole values ({needed:.0f} px) beside a plot "
-            f"of {_MIN_PLOT_SHARE:.0%} of the width"
+            f"width ({width}) is too narrow for whole values ({needed:.0f} px) and a label "
+            f"beside a plot of {_MIN_PLOT_SHARE:.0%} of the width"
         )
-    marker_room = min(max(needed, width / 4), spare) - _COLUMN_GAP
+    marker_room = min(max(needed, width / 4), spare - label_minimum) - _COLUMN_GAP
     values = [_value_text(bar, fmt, level=level, room=marker_room) for bar in bars]
     value_col = max(map(_text_width, values)) + _COLUMN_GAP
     label_room = min(width / 2, spare - value_col)
