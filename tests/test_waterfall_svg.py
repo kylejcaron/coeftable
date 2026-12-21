@@ -6,6 +6,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from coeftable import Tooltip, TooltipValues
+from coeftable._waterfall_svg import _text_width
 from coeftable.errors import SpecError
 from coeftable.format import Number
 from coeftable.plots import Level, Step, Subtotal, waterfall
@@ -218,6 +219,23 @@ def test_vertical_tick_labels_stay_whole():
     # "$1,200,000" needs 54 px; a quarter of 222 px leaves 47.5 beside the gap.
     with pytest.raises(SpecError, match=r"width \(222\) is too narrow for whole axis labels"):
         draw(1_200_000.0, 222)
+
+
+@pytest.mark.parametrize(("domain", "far"), [((-4, 10), "10.0 pp"), ((-5, 15), "15.0 pp")])
+def test_narrow_axis_labels_zero_and_a_far_tick(domain, far):
+    # A default 256 px card draws at 222 px, leaving a 55 px value axis: even spacing
+    # fits only one label there, so 0 and a far tick are labelled instead.
+    fmt = Number(decimals=1, suffix=" pp")
+    root = _root(waterfall(USER_PATH, fmt=fmt, domain=domain, width=222))
+    ticks = [el for el in root.iter() if el.tag.endswith("}text") and el.get("font-size") == "9"]
+    assert ["".join(el.itertext()) for el in ticks] == ["0.0 pp", far]
+    boxes = []
+    for el in ticks:
+        x, text_width = float(el.attrib["x"]), _text_width("".join(el.itertext()), 9.0)
+        left = {"start": x, "middle": x - text_width / 2, "end": x - text_width}
+        boxes.append((left[el.attrib["text-anchor"]], text_width))
+    (zero_left, zero_width), (far_left, far_width) = boxes
+    assert 0 <= zero_left and zero_left + zero_width < far_left and far_left + far_width <= 222
 
 
 @pytest.mark.parametrize(("width", "fits"), [(120, False), (190, False), (191, True)])

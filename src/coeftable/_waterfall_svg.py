@@ -14,6 +14,7 @@ from coeftable.format import Format, Number, Percent, _formatted, _signed
 from coeftable.svg import (
     _CHAR_WIDTH_RATIO,
     _DASH_ARRAY,
+    _MIN_LABEL_GAP,
     _attr,
     _clip_label,
     _esc,
@@ -148,29 +149,71 @@ def _clamp(value: float, domain: tuple[float, float]) -> float:
     return min(max(value, domain[0]), domain[1])
 
 
+def _multiples(domain: tuple[float, float], step: float) -> list[float]:
+    """Return the multiples of `step` inside `domain`, rounded to the step's own digits."""
+    low, high = domain
+    digits = max(0, 1 - math.floor(math.log10(step)))
+    first = math.ceil(round(low / step, 9))
+    last = math.floor(round(high / step, 9))
+    return [round(index * step, digits) + 0.0 for index in range(first, last + 1)]
+
+
 def _ticks(
-    domain: tuple[float, float], span: float, fmt: Format, room: Callable[[list[str]], float]
+    domain: tuple[float, float],
+    span: float,
+    fmt: Format,
+    room: Callable[[list[str]], float],
+    extent: Callable[[str], float],
 ) -> list[tuple[float, str]]:
-    """Ticks at `_nice_step` multiples, thinned until neighbouring labels fit and differ."""
+    """Ticks at `_nice_step` multiples, thinned until neighbouring labels fit and differ.
+
+    `room` is the spacing evenly placed labels need; `extent` is one label's size along
+    the axis, infinite when it cannot be drawn. When even spacing leaves one tick, two
+    are labelled if any pair fits: see `_tick_floor`.
+    """
     low, high = domain
     ticks: list[tuple[float, str]] = []
     for target in (4, 3, 2, 1):
         step = _nice_step(low, high, target)
         if step <= 0:
             return []
-        digits = max(0, 1 - math.floor(math.log10(step)))
-        first = math.ceil(round(low / step, 9))
-        last = math.floor(round(high / step, 9))
-        values = [round(index * step, digits) + 0.0 for index in range(first, last + 1)]
-        ticks = [(value, _formatted(fmt, value)) for value in values]
+        ticks = [(value, _formatted(fmt, value)) for value in _multiples(domain, step)]
         texts = [text for _, text in ticks]
         distinct = all(a != b for a, b in pairwise(texts))
         if len(ticks) < 2 or (distinct and step * span / (high - low) >= room(texts)):
-            return ticks
-    # Even the sparsest ticks collide or repeat: keep only the first tick of each label.
-    return [
-        tick for index, tick in enumerate(ticks) if not index or tick[1] != ticks[index - 1][1]
-    ]
+            break
+    else:
+        # Even the sparsest ticks collide or repeat: keep only the first tick of each label.
+        ticks = [
+            tick for index, tick in enumerate(ticks) if not index or tick[1] != ticks[index - 1][1]
+        ]
+    if len(ticks) < 2:
+        return _tick_floor(domain, span, fmt, extent) or ticks
+    return ticks
+
+
+def _tick_floor(
+    domain: tuple[float, float], span: float, fmt: Format, extent: Callable[[str], float]
+) -> list[tuple[float, str]]:
+    """Two ticks giving the axis a scale: 0 and the nice tick farthest from it.
+
+    Without 0 in the domain, the multiple nearest 0 stands in for it. Nice steps are
+    tried coarsest first; the first pair whose labels differ and fit apart wins. Empty
+    when no pair fits.
+    """
+    low, high = domain
+    scale = span / (high - low)
+    steps = {_nice_step(low, high, target) for target in range(1, 9)}
+    for step in sorted((step for step in steps if step > 0), reverse=True):
+        values = _multiples(domain, step)
+        if len(values) < 2:
+            continue
+        pair = sorted((min(values, key=abs), max(values, key=abs)))
+        (near, near_text), (far, far_text) = ((value, _formatted(fmt, value)) for value in pair)
+        needed = (extent(near_text) + extent(far_text)) / 2 + _MIN_LABEL_GAP
+        if near_text != far_text and (far - near) * scale >= needed:
+            return [(near, near_text), (far, far_text)]
+    return []
 
 
 def _text(
@@ -376,6 +419,7 @@ def _horizontal(
         right - left,
         fmt,
         lambda texts: max(_text_width(text, _TICK_FONT) for text in texts) + 6,
+        lambda text: _text_width(text, _TICK_FONT),
     )
     for tick, text in ticks:
         x = project(tick)
@@ -461,14 +505,19 @@ def _vertical(
     domain = layout.domain
     low, high = domain
     project = _projector(domain, bottom, top)
-    ticks = _ticks(domain, bottom - top, fmt, lambda _texts: _TICK_FONT + 4)
+    # Tick labels stay whole within a quarter of the width: keep every k-th tick until
+    # they fit, down to the two end ticks.
+    tick_room = width / 4 - _COLUMN_GAP
+
+    def extent(text: str) -> float:
+        whole = _text_width(text, _TICK_FONT) <= tick_room + _FIT_SLACK
+        return _TICK_FONT if whole else math.inf
+
+    ticks = _ticks(domain, bottom - top, fmt, lambda _texts: _TICK_FONT + 4, extent)
 
     def widest(kept: list[tuple[float, str]]) -> float:
         return max((_text_width(text, _TICK_FONT) for _, text in kept), default=0.0)
 
-    # Tick labels stay whole within a quarter of the width: keep every k-th tick until
-    # they fit, down to the two end ticks.
-    tick_room = width / 4 - _COLUMN_GAP
     every = 1
     while widest(ticks[::every]) > tick_room + _FIT_SLACK:
         every += 1
