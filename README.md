@@ -672,7 +672,8 @@ and refuses a `width` without it; use the horizontal layout in narrow
 containers. Passing `start=Level(...)` switches to a level axis: a start
 bar, the changes, and an end bar at start plus every change, in place of the
 total. That is the only axis allowed to exclude 0, and when it does it draws
-a break mark across the axis and the two level bars.
+a break mark across the axis and the bars drawn from the base (the two level
+bars and any subtotals).
 
 ```python
 import coeftable as ct
