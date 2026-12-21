@@ -150,6 +150,22 @@ def test_value_labels_keep_the_number_whole():
             assert half <= float(el.attrib["x"]) <= 256 - half
 
 
+@pytest.mark.parametrize("domain", [None, (-1e6, 1e6)])
+def test_wide_values_keep_the_plot_and_clip_labels(domain):
+    steps = [Step("Traffic", 1.2e6), Step("Average order value", -0.35e6)]
+    root = _root(waterfall(steps, fmt=Number(), width=222, domain=domain))
+    (axis,) = _classed(root, "ct-wf-axis")
+    assert float(axis.attrib["x2"]) - float(axis.attrib["x1"]) >= 0.25 * 222
+    texts = _texts(root)
+    assert {"+1,200,000.00", "-350,000.00", "+850,000.00"} <= set(texts)
+    assert any(text.startswith("A") and text.endswith("\u2026") for text in texts)
+
+
+def test_observed_total_is_a_single_number():
+    with pytest.raises(SpecError, match="observed_total"):
+        waterfall(USER_PATH, observed_total=[8.4])  # ty: ignore[invalid-argument-type]
+
+
 def test_small_vertical_height_raises():
     steps = [Step("a", 8.0), Step("b", -12.0)]  # clips past both domain bounds
     with pytest.raises(SpecError, match="height"):

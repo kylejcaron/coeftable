@@ -52,6 +52,8 @@ _INSET = 4
 _CLIP_MARGIN = 10
 # Room above a vertical plot for the value label of a bar reaching the top.
 _VALUE_HEADROOM = 14
+# Share of a horizontal waterfall's width the value axis keeps when labels are long.
+_MIN_PLOT_SHARE = 0.25
 # Smallest row pitch and vertical value span an explicit `height` may leave.
 _MIN_ROW_PITCH = _LABEL_FONT + 2
 _MIN_PLOT_SPAN = 16
@@ -254,17 +256,28 @@ def _horizontal(
             )
     thickness = min(_BAR_THICKNESS, int(pitch * 0.6))
 
-    label_cap = width / 2
-    labels = _labels(layout, fmt, label_cap - _COLUMN_GAP)
-    values = [_value_text(bar, fmt, level=level, room=width / 4 - _COLUMN_GAP) for bar in bars]
-    label_col = min(max(map(_text_width, labels)) + _COLUMN_GAP, label_cap)
-    # Sized to the widest value, even past a quarter of the width: numbers never clip.
-    value_col = max(map(_text_width, values)) + _COLUMN_GAP
+    # Values take what their whole numbers need (with the `· ns` marker when it fits),
+    # then labels up to half the width, then the plot the rest; labels ellipsize only
+    # to keep the plot at its minimum share.
     over_low, over_high = _clipped_sides(layout)
-    left = label_col + _INSET + (_CLIP_MARGIN if over_low else 0)
-    right = width - value_col - _INSET - (_CLIP_MARGIN if over_high else 0)
-    if right - left < 1:
-        raise SpecError(f"width ({width}) leaves no room to plot the waterfall")
+    pad_low = _INSET + (_CLIP_MARGIN if over_low else 0)
+    pad_high = _INSET + (_CLIP_MARGIN if over_high else 0)
+    spare = width * (1 - _MIN_PLOT_SHARE) - pad_low - pad_high
+    numbers = [_value_text(bar, fmt, level=level, room=0.0) for bar in bars]
+    needed = max(map(_text_width, numbers)) + _COLUMN_GAP
+    if needed > spare:
+        raise SpecError(
+            f"width ({width}) is too narrow for whole values ({needed:.0f} px) beside a plot "
+            f"of {_MIN_PLOT_SHARE:.0%} of the width"
+        )
+    marker_room = min(max(needed, width / 4), spare) - _COLUMN_GAP
+    values = [_value_text(bar, fmt, level=level, room=marker_room) for bar in bars]
+    value_col = max(map(_text_width, values)) + _COLUMN_GAP
+    label_room = min(width / 2, spare - value_col)
+    labels = _labels(layout, fmt, label_room - _COLUMN_GAP)
+    label_col = min(max(map(_text_width, labels)) + _COLUMN_GAP, label_room)
+    left = label_col + pad_low
+    right = width - value_col - pad_high
     domain = layout.domain
     low, high = domain
     project = _projector(domain, left, right)
@@ -323,7 +336,11 @@ def _horizontal(
             )
 
     axis_y = rows_bottom + 2
-    parts.append(_line(project(low), axis_y, project(high), axis_y, theme.axis, 0.75))
+    parts.append(
+        f'<line class="ct-wf-axis" x1="{project(low):.2f}" y1="{axis_y:.2f}" '
+        f'x2="{project(high):.2f}" y2="{axis_y:.2f}" stroke="{_attr(theme.axis)}" '
+        f'stroke-width="0.75"/>'
+    )
     ticks = _ticks(
         domain,
         right - left,
