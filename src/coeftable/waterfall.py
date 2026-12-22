@@ -479,7 +479,7 @@ def _explicit_domain(domain: object, *, level: bool) -> tuple[float, float]:
 
 
 def layout_waterfall(
-    entries: Sequence[Step | Subtotal],
+    data: Sequence[Step | Subtotal],
     *,
     fmt: Format = _DEFAULT_FORMAT,
     observed_total: float | Sequence[float] | None = None,
@@ -502,7 +502,7 @@ def layout_waterfall(
 
     Parameters
     ----------
-    entries
+    data
         Steps in order, with optional subtotals between them.
     fmt
         Value format; a residual that formats as zero is not drawn.
@@ -543,7 +543,7 @@ def layout_waterfall(
     SpecError
         On invalid entries or options.
     """
-    items = tuple(entries)
+    items = tuple(data)
     for index, item in enumerate(items):
         if not isinstance(item, (Step, Subtotal)):
             raise SpecError(f"data[{index}] must be a Step or Subtotal")
