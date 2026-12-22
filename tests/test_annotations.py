@@ -124,8 +124,41 @@ def test_reversed_field_band_names_plot_annotation_and_row():
         (lambda: Rule(True, axis="x"), "coordinate"),
         (lambda: Rule(float("inf"), axis="x"), "finite"),
         (lambda: Band(0.0, float("nan"), axis="x"), "finite"),
+        (
+            lambda: ResolvedRule(1.0, "x", "front", True, None, 1.0, 1.0, "solid"),  # ty: ignore[invalid-argument-type]
+            r"ResolvedRule layer must be 'underlay' or 'overlay'; got 'front'",
+        ),
+        (
+            lambda: ResolvedRule(1.0, "z", "overlay", True, None, 1.0, 1.0, "solid"),  # ty: ignore[invalid-argument-type]
+            r"ResolvedRule axis must be 'x' or 'y'; got 'z'",
+        ),
+        (
+            lambda: ResolvedRule(1.0, "x", "overlay", True, None, 1.0, 1.0, "dash"),  # ty: ignore[invalid-argument-type]
+            r"ResolvedRule dash must be 'solid', 'dashed', or 'dotted'; got 'dash'",
+        ),
+        (
+            lambda: ResolvedBand(0.0, 1.0, "x", "back", True, None, 0.2),  # ty: ignore[invalid-argument-type]
+            r"ResolvedBand layer must be 'underlay' or 'overlay'; got 'back'",
+        ),
+        (
+            lambda: ResolvedBand(0.0, 1.0, "X", "underlay", True, None, 0.2),  # ty: ignore[invalid-argument-type]
+            r"ResolvedBand axis must be 'x' or 'y'; got 'X'",
+        ),
     ],
-    ids=["layer", "dash", "opacity", "width", "boolean", "infinite", "nan"],
+    ids=[
+        "layer",
+        "dash",
+        "opacity",
+        "width",
+        "boolean",
+        "infinite",
+        "nan",
+        "resolved_rule_layer",
+        "resolved_rule_axis",
+        "resolved_rule_dash",
+        "resolved_band_layer",
+        "resolved_band_axis",
+    ],
 )
 def test_declaration_validation_rejects_invalid_values(factory, match):
     with pytest.raises(SpecError, match=match):
