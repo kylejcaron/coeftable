@@ -115,8 +115,9 @@ _MANY_EQUAL_JUMPS = [100.0]
 for _index in range(52):
     _factor = 1.1 if _index % 4 == 0 else 1 / 1.1 if _index == 5 else 1.0
     _MANY_EQUAL_JUMPS.append(_MANY_EQUAL_JUMPS[-1] * _factor)
-# 100 to 152, then 153 to 102: a rise and a fall equally far from the median, of which
-# only one stands apart. Testing whichever rounding puts first would decide the colour.
+# 102 to 103 and 103 to 102 are equally far from the median, but only one of them stands
+# apart from the mean of the nearer changes, which the two large jumps are not part of.
+# Testing whichever rounding puts first would decide the colour.
 _UP_AND_DOWN = [100.0] * 8 + [152.0, 152.0, 151.0, 151.0, 153.0, 153.0, 153.0]
 _UP_AND_DOWN += [102.0, 102.0, 102.0, 102.0, 104.0, 103.0, 102.0, 103.0, 103.0, 103.0, 103.0]
 
