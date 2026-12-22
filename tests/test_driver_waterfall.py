@@ -408,6 +408,16 @@ def test_card_header():
     assert "Unattributed" not in _texts(_svg(gapped))
 
 
+def test_level_fmt_mapping_uses_the_parents_format():
+    # A mapping made for a whole tree also names nodes outside this breakout.
+    level_fmt = {"p": Number(decimals=0, prefix="$"), "a": Number(), "elsewhere": Number()}
+    case = _two_point((100.0, 110.0), [(60.0, 64.0), (40.0, 46.0)], "+")
+    assert _card(case, level_fmt=level_fmt).subtitle == "$100 \u2192 $110 \u00b7 W1 \u2192 W2"
+    # Left out of the mapping, the parent takes the default.
+    del level_fmt["p"]
+    assert _card(case, level_fmt=level_fmt).subtitle == "100.0 \u2192 110.0 \u00b7 W1 \u2192 W2"
+
+
 def _constant_draws(case: _Case, count: int = 50) -> dict[str, tuple[list[float], list[float]]]:
     """Every node's observed first and last level, repeated as `count` joint draws."""
     series, _, parent, breakout, _ = case

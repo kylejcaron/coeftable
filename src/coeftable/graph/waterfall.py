@@ -25,17 +25,20 @@ from coeftable.cards import DEFAULT_CHROME, Adornment, Badge, Card, CardChrome, 
 from coeftable.cards.adornments import InlineSvg
 from coeftable.cards.regions import _svg_height
 from coeftable.errors import SpecError
-from coeftable.format import Format, Number, Percent, _formatted
+from coeftable.format import Format, Percent, _formatted
 from coeftable.graph.breakout import Breakout, Op
 from coeftable.graph.driver_tree import (
     _DIRECTIONS,
+    _LEVEL_FORMAT,
     _breakout_contributions,
     _build_breakout_map,
     _build_topology,
     _canonical,
+    _check_level_fmt,
     _checked_gap,
     _collect_node_series,
     _compute_node_roles,
+    _level_format,
     _non_empty_str,
     _operator_badge_text,
     _own_change_subtitle,
@@ -57,7 +60,6 @@ _UNITS: tuple[Units, ...] = ("percent", "absolute", "level")
 _RESIDUAL_LABEL = "Unattributed"
 # The headline and each child's own change, as in the mockups and `DriverTree`'s cards.
 _CHANGE_FORMAT = Percent(decimals=1)
-_LEVEL_FORMAT = Number(decimals=1)
 _NO_SUBTOTALS: Mapping[str, str] = MappingProxyType({})
 
 
@@ -374,8 +376,7 @@ def _validate_inputs(
             "DriverWaterfall.samples give their own intervals; they cannot be combined "
             "with intervals or total_interval"
         )
-    if not callable(level_fmt):
-        raise SpecError("DriverWaterfall.level_fmt must be callable")
+    _check_level_fmt(level_fmt, name="DriverWaterfall.level_fmt")
     if direction not in _DIRECTIONS:
         raise SpecError("DriverWaterfall.direction must be valid")
     if not callable(period_label):
@@ -436,7 +437,7 @@ def DriverWaterfall(  # noqa: PLR0913
     draw: str | tuple[str, ...] | None = None,
     ci: float = 0.90,
     ci_label: str | None = None,
-    level_fmt: Format = _LEVEL_FORMAT,
+    level_fmt: Format | Mapping[str, Format] = _LEVEL_FORMAT,
     total_label: str = "Total change",
     direction: Direction = "higher_is_better",
     period_label: Callable[[Any], str] = default_period_label,
@@ -529,7 +530,10 @@ def DriverWaterfall(  # noqa: PLR0913
         The column, or tuple of columns, that identifies a draw in a `samples` dataframe,
         e.g. ``("chain", "draw")``. Required with one.
     level_fmt
-        Formats the parent's two levels in the subtitle.
+        Formats the parent's two levels in the subtitle: one format, or `DriverTree`'s
+        mapping of node id to format, of which only the parent's is used. A parent left
+        out of it gets a plain number with one decimal. Ids outside this breakout are
+        ignored, so a mapping made for a whole tree can be passed unchanged.
     direction
         Which sign of change is favorable.
     period_label
@@ -652,8 +656,9 @@ def DriverWaterfall(  # noqa: PLR0913
     if bridge.gap_badge is not None:
         content.append(Badge(bridge.gap_badge, role="unfavorable"))
     content.append(InlineSvg(svg, width=plot_width, height=_svg_height(svg, name="Waterfall")))
+    parent_fmt = _level_format(level_fmt, parent)
     levels = " \u2192 ".join(
-        _formatted(level_fmt, value, name="DriverWaterfall.level_fmt") for value in (first, last)
+        _formatted(parent_fmt, value, name="DriverWaterfall.level_fmt") for value in (first, last)
     )
     return Card(
         titles[parent],
