@@ -1394,7 +1394,7 @@ def test_card_appearance_is_frozen_slotted_and_defaulted():
     assert hasattr(CardAppearance, "__slots__")
     assert not hasattr(appearance, "__dict__")
     with pytest.raises(dataclasses.FrozenInstanceError):
-        appearance.border = "dashed"
+        appearance.border = "dashed"  # ty: ignore[invalid-assignment]
 
 
 def test_card_appearances_change_paint_without_changing_measurement():

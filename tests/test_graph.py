@@ -533,7 +533,7 @@ def test_measured_graph_is_frozen_slotted_and_tuple_backed():
     assert isinstance(measured.boxes, tuple)
     assert measured.boxes[0] == ("card", (1, 2, 3, 4))
     with pytest.raises(dataclasses.FrozenInstanceError):
-        measured.width = 101
+        measured.width = 101  # ty: ignore[invalid-assignment]
 
 
 def test_graph_measure_single_card_is_exact_and_cached():

@@ -48,6 +48,12 @@ class _LiteralSpanner(Text):
         return _latex_escape(self.text)
 
 
+def _fmt_per_output(gt: GT, formats: FormatFns, columns: str | list[str]) -> GT:
+    """Format `columns` with a separate function for HTML and for LaTeX."""
+    # `GT.fmt` accepts a `FormatFns` but is annotated for a plain function only.
+    return gt.fmt(formats, columns=columns)  # ty: ignore[invalid-argument-type]
+
+
 def to_gt(table: CoefTable) -> GT:
     """Render `table` to a `great_tables` object.
 
@@ -104,11 +110,11 @@ def to_gt(table: CoefTable) -> GT:
 
     gt = gt.fmt_markdown(columns=resolved.markdown_columns)
     if table.rows:
-        gt = gt.fmt(ROW_LABEL, columns=table.rows)
+        gt = _fmt_per_output(gt, ROW_LABEL, table.rows)
     if table.nest:
-        gt = gt.fmt(NEST_LABEL, columns=table.nest)
+        gt = _fmt_per_output(gt, NEST_LABEL, table.nest)
     if resolved.group_column:
-        gt = gt.fmt(_GROUP_HEADING, columns=resolved.group_column)
+        gt = _fmt_per_output(gt, _GROUP_HEADING, resolved.group_column)
     gt = gt.cols_align(align="center")
 
     if resolved.band_rows:
