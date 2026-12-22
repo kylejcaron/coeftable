@@ -15,8 +15,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
+from narwhals.typing import IntoDataFrame
+
+from coeftable._long_frame import level_inputs
 from coeftable._waterfall_svg import _check_frame, render_waterfall
 from coeftable.cards import DEFAULT_CHROME, Adornment, Badge, Card, CardChrome, Metric, Region
 from coeftable.cards.adornments import InlineSvg
@@ -330,7 +333,6 @@ def _bridge(
 
 
 def _validate_inputs(
-    series: object,
     titles: object,
     parent: object,
     breakout: object,
@@ -347,8 +349,6 @@ def _validate_inputs(
     chrome: object,
     width: object,
 ) -> None:
-    if not isinstance(series, Mapping):
-        raise SpecError("DriverWaterfall.series must be a mapping")
     if not isinstance(titles, Mapping):
         raise SpecError("DriverWaterfall.titles must be a mapping")
     _non_empty_str(parent, name="DriverWaterfall.parent")
@@ -369,14 +369,11 @@ def _validate_inputs(
                 f"DriverWaterfall.intervals names {unknown}, which are not children of "
                 f"breakout {breakout.key!r}"
             )
-    if samples is not None:
-        if not isinstance(samples, Mapping):
-            raise SpecError("DriverWaterfall.samples must be a mapping or None")
-        if intervals is not None or total_interval is not None:
-            raise SpecError(
-                "DriverWaterfall.samples give their own intervals; they cannot be combined "
-                "with intervals or total_interval"
-            )
+    if samples is not None and (intervals is not None or total_interval is not None):
+        raise SpecError(
+            "DriverWaterfall.samples give their own intervals; they cannot be combined "
+            "with intervals or total_interval"
+        )
     if not callable(level_fmt):
         raise SpecError("DriverWaterfall.level_fmt must be callable")
     if direction not in _DIRECTIONS:
@@ -414,13 +411,15 @@ def _tooltip_inputs(
 
 
 def DriverWaterfall(  # noqa: PLR0913
-    series: Mapping[str, Sequence[float]],
+    series: Mapping[str, Sequence[float]] | IntoDataFrame,
     titles: Mapping[str, str],
     parent: str,
     breakout: Breakout,
     fmt: Format,
-    x: Sequence[float],
+    x: Sequence[float] | str,
     *,
+    metric: str | None = None,
+    value: str | None = None,
     units: Units = "percent",
     orientation: Literal["horizontal", "vertical"] = "horizontal",
     order: Literal["given", "magnitude"] = "given",
@@ -428,13 +427,14 @@ def DriverWaterfall(  # noqa: PLR0913
     subtotals: Mapping[str, str] = _NO_SUBTOTALS,
     intervals: Mapping[str, tuple[float, float]] | None = None,
     total_interval: tuple[float, float] | None = None,
-    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None = None,
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | IntoDataFrame | None = None,
+    draw: str | tuple[str, ...] | None = None,
     ci: float = 0.90,
     ci_label: str | None = None,
     level_fmt: Format = _LEVEL_FORMAT,
     total_label: str = "Total change",
     direction: Direction = "higher_is_better",
-    period_label: Callable[[float], str] = default_period_label,
+    period_label: Callable[[Any], str] = default_period_label,
     domain: tuple[float, float] | None = None,
     tooltip: Tooltip | None = None,
     tooltip_values: Sequence[TooltipValues] = (),
@@ -443,7 +443,7 @@ def DriverWaterfall(  # noqa: PLR0913
     width: int = 560,
     height: int | None = None,
 ) -> Card:
-    """Draw one `DriverTree` breakout as a waterfall card, from ``x[0]`` to ``x[-1]``.
+    """Draw one `DriverTree` breakout as a waterfall card, from the first period to the last.
 
     Takes `DriverTree`'s ``series``, ``titles``, ``fmt`` and ``x``, plus one parent and
     one of its breakouts, and draws each child's contribution to the parent's change as
@@ -457,11 +457,29 @@ def DriverWaterfall(  # noqa: PLR0913
     zero draws no residual). A ``×`` breakout gets no such step; its total is the sum of the
     scaled log shares.
 
+    Levels and joint draws can come straight from long dataframes::
+
+        DriverWaterfall(
+            levels,
+            titles,
+            "revenue",
+            funnel,
+            fmt,
+            "period",
+            metric="metric",
+            value="value",
+            samples=level_draws,
+            draw="draw",
+        )
+
     Parameters
     ----------
-    series, titles
-        Level series and display titles by node id, as for `DriverTree`; at least two
-        observations. Only the parent and the breakout's children are read.
+    series
+        Levels by node id, as for `DriverTree`: a mapping, or a long dataframe with one row
+        per period and metric. At least two periods. Only the parent and the breakout's
+        children are read.
+    titles
+        Display titles by node id.
     parent
         The node whose change is decomposed; its title heads the card.
     breakout
@@ -469,8 +487,12 @@ def DriverWaterfall(  # noqa: PLR0913
     fmt
         Formats step values, level bars and ticks.
     x
-        Strictly increasing, evenly spaced coordinates, as for `DriverTree`. The bridge
-        runs from the first to the last; slice the series for another pair.
+        With a mapping, strictly increasing, evenly spaced coordinates. With a dataframe,
+        the name of its period column, ordered and checked as for `DriverTree`. The bridge
+        runs from the first period to the last; slice or filter the data for another pair.
+    metric, value
+        With a dataframe, its columns of node ids and of levels. Both are required, and
+        neither can be used with a mapping.
     units
         ``"percent"``: percentage points of the parent's change (`DriverTree`'s
         contributions). ``"absolute"``: the parent's units (points × the parent's start
@@ -483,26 +505,39 @@ def DriverWaterfall(  # noqa: PLR0913
         Subtotal label to the child it follows, e.g. ``{"Funnel": "conversion"}``.
     intervals
         Whiskers per child id, in `units`. A child with an interval is coloured by it;
-        a child without one keeps the tree's role.
+        a child without one keeps the tree's role. A mapping even when `series` is a
+        dataframe: it describes contributions, not levels.
     samples
-        Joint draws of the parent's and every child's first and last level, by node id:
-        ``(start draws, end draws)``. Draw *i* of every node must come from the same
-        posterior draw or bootstrap replicate; only equal lengths can be checked, and
-        independent draws give a plausible-looking but wrong total interval. Each draw
+        Joint draws of the parent's and every child's first and last level. With a mapping
+        `series`, ``(start draws, end draws)`` by node id. With a dataframe `series`, a
+        second long dataframe with the same `x`, `metric` and `value` column names and one
+        row per period, metric and draw; only the first and last period of `series` are
+        read. Draw *i* of every node must come from the same posterior draw or bootstrap
+        replicate: independent draws give a plausible-looking but wrong total interval.
+        A mapping can be checked only for equal lengths. A dataframe is matched by `draw`,
+        and a missing or repeated id is refused, but coeftable still cannot tell whether
+        equal ids mean the same joint draw. Each draw
         runs the tree's arithmetic (a ``×`` breakout's identity decision comes from
         `series`); each bar is the mean of its draws, with whiskers at the `ci`
         quantiles and the colour they imply. Not with `intervals` or `total_interval`.
+    draw
+        The column, or tuple of columns, that identifies a draw in a `samples` dataframe,
+        e.g. ``("chain", "draw")``. Required with one.
     level_fmt
         Formats the parent's two levels in the subtitle.
     direction
         Which sign of change is favorable.
     period_label
-        Names ``x[0]`` and ``x[-1]`` in the subtitle and on level bars.
+        Names the first and last period in the subtitle and on level bars. With a mapping
+        it receives the coordinate from `x`. With a dataframe it receives the period
+        column's value, e.g. ``lambda d: f"{d:%b %Y}"`` for dates, and defaults to that
+        value's own text.
     tooltip
         Attach bar inspection. Each step lists its child's own percent change; the
         primary value is labelled ``"Contribution"`` unless ``value_label`` is set.
     tooltip_values
-        Extra measures, one value per child of `breakout`; requires `tooltip`.
+        Extra measures, one value per child of `breakout`; requires `tooltip`. A list even
+        when `series` is a dataframe.
     theme, chrome
         Colours and card chrome.
     width
@@ -523,9 +558,10 @@ def DriverWaterfall(  # noqa: PLR0913
     SpecError
         On invalid inputs, and on everything `DriverTree` refuses for the same breakout,
         with its messages.
+    ColumnNotFoundError
+        When a named column is not in the dataframe.
     """
     _validate_inputs(
-        series,
         titles,
         parent,
         breakout,
@@ -541,21 +577,33 @@ def DriverWaterfall(  # noqa: PLR0913
         chrome=chrome,
         width=width,
     )
+    levels = level_inputs(
+        series,
+        x,
+        name="DriverWaterfall",
+        nodes=(parent, *breakout.children),
+        metric=metric,
+        value=value,
+        period_label=period_label,
+        default_label=default_period_label,
+        samples=samples,
+        draw=draw,
+    )
     _check_frame(orientation, height)
     bridge = _bridge(
-        series,
+        levels.series,
         titles,
         parent,
         breakout,
-        x,
+        levels.x,
         units=units,
         subtotals=subtotals,
         order=order,
         max_steps=max_steps,
         intervals=intervals,
-        samples=samples,
+        samples=levels.samples,
         direction=direction,
-        period_label=period_label,
+        period_label=levels.period_label,
     )
     plot_tooltip, extras = _tooltip_inputs(tooltip, tooltip_values, bridge, breakout)
     layout = layout_waterfall(

@@ -1,6 +1,8 @@
-"""Waterfalls drawn directly from long dataframes match the ones built by hand."""
+"""Waterfalls and driver trees drawn from long dataframes match the ones built by hand."""
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -9,8 +11,12 @@ import polars as pl
 import pyarrow as pa
 import pytest
 
-from coeftable.cards import Waterfall
+from coeftable.cards import Card, Waterfall
 from coeftable.errors import ColumnNotFoundError, SpecError
+from coeftable.format import Percent
+from coeftable.graph import DriverTree, DriverWaterfall, GraphReport
+from coeftable.graph.breakout import Breakout
+from coeftable.graph.timeline import TimelineEvent
 from coeftable.plots import Step, Subtotal, Tooltip, TooltipField, TooltipValues, waterfall
 
 ROWS: dict[str, list[Any]] = {
@@ -277,3 +283,399 @@ def test_steps_refused(surface, data, keywords, match):
     with pytest.raises(SpecError, match=match) as error:
         surface(data, **keywords)
     assert str(error.value).startswith(surface.__name__)
+
+
+# Driver trees and driver waterfalls: one row per period and metric.
+PERIODS = ["2026-Q1", "2026-Q2", "2026-Q3"]
+LEVELS: dict[str, list[float]] = {
+    "revenue": [120_000.0, 124_000.0, 127_348.0],
+    "sessions": [50_000.0, 51_000.0, 52_000.0],
+    "conversion": [0.030, 0.0304, 0.031],
+    "aov": [80.0, 79.979, 79.0],
+}
+TITLES = {"revenue": "Revenue", "sessions": "Sessions", "conversion": "Conversion", "aov": "AOV"}
+FUNNEL = Breakout("funnel", "by funnel", children=("sessions", "conversion", "aov"))
+FMT = Percent(decimals=1)
+COLUMNS = {"metric": "metric", "value": "value"}
+LEVEL_DRAWS = {
+    node: tuple([level * factor for factor in (0.99, 1.0, 1.02, 1.01)] for level in ends)
+    for node, ends in {
+        "revenue": (120_000.0, 127_348.0),
+        "sessions": (50_000.0, 52_500.0),
+        "conversion": (0.030, 0.032),
+        "aov": (80.0, 78.0),
+    }.items()
+}
+
+
+def _level_rows(
+    periods: Sequence[Any] = PERIODS, levels: Mapping[str, Sequence[Any]] = LEVELS
+) -> list[dict[str, Any]]:
+    """Return one row per metric and period, the periods in the order given."""
+    return [
+        {"period": period, "metric": metric, "value": value}
+        for metric, values in levels.items()
+        for period, value in zip(periods, values, strict=False)
+    ]
+
+
+def _level_frame(periods: Sequence[Any] = PERIODS, levels=LEVELS) -> pl.DataFrame:
+    return pl.DataFrame(_level_rows(periods, levels))
+
+
+def _endpoint_rows() -> list[dict[str, Any]]:
+    """Return one row per metric, first or last period and draw."""
+    return [
+        {"period": period, "metric": metric, "draw": draw, "value": value}
+        for metric, ends in LEVEL_DRAWS.items()
+        for period, values in zip((PERIODS[0], PERIODS[-1]), ends, strict=True)
+        for draw, value in enumerate(values)
+    ]
+
+
+def _driver_waterfall(series: Any, x: Any, **keywords: Any) -> Card:
+    return DriverWaterfall(series, TITLES, "revenue", FUNNEL, FMT, x, **keywords)
+
+
+def _driver_tree(series: Any, x: Any, **keywords: Any) -> GraphReport:
+    return DriverTree(series, TITLES, {"revenue": [FUNNEL]}, FMT, x, **keywords)
+
+
+def _first_label(card: Card) -> str:
+    """Return the card's first period, from its `levels · first → last` subtitle."""
+    return str(card.subtitle).split(" · ")[1].split(" → ")[0]
+
+
+@pytest.mark.parametrize(
+    ("build", "frame"),
+    [
+        (_driver_waterfall, pl.DataFrame),
+        (_driver_waterfall, pa.Table.from_pylist),
+        (_driver_tree, pd.DataFrame),
+    ],
+    ids=["waterfall-polars", "waterfall-pyarrow", "tree-pandas"],
+)
+def test_level_frame_matches_mapping(build, frame):
+    drawn = build(frame(_level_rows()), "period", **COLUMNS)
+    by_hand = build(LEVELS, [0, 1, 2], period_label=lambda i: PERIODS[int(i)])
+    assert drawn.as_raw_html() == by_hand.as_raw_html()
+
+
+def test_level_draws_match_mapping():
+    rows = _endpoint_rows()
+    middle = [row | {"period": PERIODS[1], "value": None} for row in rows[:3]]
+    # Every eighth of the 35 rows, so each metric and period lists its draws in its own order.
+    mixed = rows + middle
+    shuffled = [mixed[8 * index % len(mixed)] for index in range(len(mixed))]
+    by_hand = _driver_waterfall(
+        LEVELS, [0, 1, 2], samples=LEVEL_DRAWS, period_label=lambda i: PERIODS[int(i)]
+    )
+    for draws in (rows, shuffled):
+        drawn = _driver_waterfall(
+            _level_frame(), "period", samples=pl.DataFrame(draws), draw="draw", **COLUMNS
+        )
+        assert drawn.as_raw_html() == by_hand.as_raw_html()
+
+
+def test_tree_reads_every_breakout_from_one_frame():
+    # Revenue switches between two breakouts; orders and basket both have aov as a child.
+    levels = LEVELS | {
+        "new": [70_000.0, 72_000.0, 74_000.0],
+        "returning": [50_000.0, 52_000.0, 53_348.0],
+        "basket": [90.0, 90.979, 91.0],
+        "extras": [10.0, 11.0, 12.0],
+        "orders": [1500.0, 1550.4, 1612.0],
+    }
+    titles = {node: node.title() for node in levels}
+    breakouts = {
+        "revenue": [
+            Breakout("value", "by order value", children=("orders", "aov")),
+            Breakout("segment", "by segment", children=("new", "returning")),
+        ],
+        "basket": [Breakout("parts", "by part", children=("aov", "extras"))],
+    }
+    frame = _level_frame(levels=levels)
+    drawn = DriverTree(frame, titles, breakouts, FMT, "period", metric="metric", value="value")
+    by_hand = DriverTree(
+        levels, titles, breakouts, FMT, [0, 1, 2], period_label=lambda i: PERIODS[int(i)]
+    )
+    assert drawn.as_raw_html() == by_hand.as_raw_html()
+
+
+def test_unread_metrics_are_ignored():
+    extra = _level_rows(["2026-Q3", "2026-Q2", "2026-Q4"], {"signups": [3.0, 2.0, 4.0]})
+    extra += _level_rows([None, "2026-Q1"], {"refunds": [None, None]})
+    drawn = _driver_tree(pl.DataFrame(extra + _level_rows()), "period", **COLUMNS)
+    assert drawn.as_raw_html() == _driver_tree(_level_frame(), "period", **COLUMNS).as_raw_html()
+
+
+JAN, FEB = date(2026, 1, 1), date(2026, 2, 1)
+MONTHS = ["Jan", "Feb"]
+
+
+@pytest.mark.parametrize(
+    ("periods", "first"),
+    [
+        (pl.Series([FEB, JAN]), "2026-01-01"),
+        (pd.Series([FEB, JAN]), "2026-01-01"),
+        (pd.Series(pd.to_datetime([FEB, JAN])), "2026-01-01"),
+        (
+            pd.Series(pd.to_datetime(["2026-01-01 12:00", "2026-01-01 00:00"])),
+            "2026-01-01 00:00:00",
+        ),
+        (pl.Series([202701, 202612]), "202612"),
+        (pl.Series([2025.0, 2024.0]), "2024"),
+        (pl.Series(["Feb", "Jan"], dtype=pl.Enum(MONTHS)), "Jan"),
+        (pd.Series(pd.Categorical(["Feb", "Jan"], categories=MONTHS, ordered=True)), "Jan"),
+        (pd.Series(pd.Categorical(["Jan", "Feb"])), "Jan"),
+        (pd.Series(pd.PeriodIndex(["2026Q2", "2026Q1"], freq="Q")), "2026Q1"),
+        (
+            pd.Series(pd.PeriodIndex(["2026-03-09", "2026-03-02"], freq="W")),
+            "2026-03-02/2026-03-08",
+        ),
+        (pl.Series(["2026-Q2", "2026-Q1"]), "2026-Q1"),
+        (pl.Series(["2026Q2", "2026Q1"]), "2026Q1"),
+        (pl.Series(["2026-W10", "2026-W09"]), "2026-W09"),
+        (pl.Series(["before", "after"]), "before"),
+        (pl.Series(["Q4 2025", "Q1 2026"]), "Q4 2025"),
+        (pl.Series(["2026-W5", "2026-W10"]), "2026-W5"),
+    ],
+    ids=[
+        "dates",
+        "pandas-date-objects",
+        "midnight-timestamps",
+        "timestamps",
+        "integers",
+        "whole-floats",
+        "polars-enum",
+        "pandas-ordered-categorical",
+        "unordered-categorical",
+        "pandas-quarters",
+        "pandas-weeks",
+        "year-quarter",
+        "year-quarter-no-dash",
+        "year-week",
+        "plain-text",
+        "quarter-first",
+        "unpadded-week",
+    ],
+)
+def test_period_order(periods, first):
+    order = [0, 1] * len(LEVELS)
+    columns = {
+        "period": periods.iloc[order].reset_index(drop=True)
+        if isinstance(periods, pd.Series)
+        else periods[order],
+        "metric": [metric for metric in LEVELS for _ in order[:2]],
+        "value": [value for levels in LEVELS.values() for value in levels[:2]],
+    }
+    frame = pd.DataFrame if isinstance(periods, pd.Series) else pl.DataFrame
+    assert _first_label(_driver_waterfall(frame(columns), "period", **COLUMNS)) == first
+
+
+def test_period_label_takes_the_value_or_the_position():
+    months = _level_frame([JAN, FEB, date(2026, 3, 1)])
+    card = _driver_waterfall(months, "period", period_label=lambda d: f"{d:%b}", **COLUMNS)
+    assert _first_label(card) == "Jan"
+    card = _driver_waterfall(LEVELS, [10, 20, 30], period_label=lambda i: f"P{i:g}")
+    assert _first_label(card) == "P10"
+
+    launch = TimelineEvent(at=1.5, label="Launch", color="#123456", affects=("revenue",))
+    report = _driver_tree(_level_frame(), "period", events=[launch], **COLUMNS)
+    assert "Launch · 2026-Q2" in report.as_raw_html()
+
+
+def test_dates_with_a_hole_are_refused():
+    weeks = [date(2026, 1, 5), date(2026, 1, 12), date(2026, 1, 26)]
+    with pytest.raises(SpecError, match=r"2026-01-12.*2026-01-26.*text or number"):
+        _driver_tree(_level_frame(weeks), "period", **COLUMNS)
+    levels = {metric: [*values, values[-1]] for metric, values in LEVELS.items()}
+    for periods in (
+        [date(2026, month, 1) for month in (1, 2, 3, 4)],
+        [date(2026, 1, 31), date(2026, 2, 28), date(2026, 3, 31), date(2026, 4, 30)],
+        [date(2026, month, 1) for month in (1, 4, 7, 10)],
+    ):
+        _driver_waterfall(_level_frame(periods, levels), "period", **COLUMNS)
+
+
+def _refused_levels(
+    series: Any = None, x: Any = "period", *, build: Any = _driver_waterfall, **keywords: Any
+) -> Callable[[], object]:
+    """Return a call on the level rows, with some arguments replaced."""
+    data = _level_frame() if series is None else series
+    return lambda: build(data, x, **COLUMNS | keywords)
+
+
+def _edited(edit: Callable[[dict[str, Any]], dict[str, Any] | None], rows=None) -> pl.DataFrame:
+    """Return the level rows after `edit`, which drops a row by returning None."""
+    edited = [edit(row) for row in (_level_rows() if rows is None else rows)]
+    return pl.DataFrame([row for row in edited if row is not None])
+
+
+def _at(row: dict[str, Any], **cells: Any) -> bool:
+    return all(row[column] == cell for column, cell in cells.items())
+
+
+def _with_draws(samples: Any, **keywords: Any) -> Callable[[], object]:
+    return _refused_levels(samples=samples, **{"draw": "draw"} | keywords)
+
+
+AOV_Q2 = {"metric": "aov", "period": "2026-Q2"}
+AOV_DRAW = {"metric": "aov", "period": "2026-Q1", "draw": 2}
+DRAW_FRAME = pl.DataFrame(_endpoint_rows())
+NO_COLUMNS = {"metric": None, "value": None}
+
+
+@pytest.mark.parametrize(
+    ("make", "match"),
+    [
+        (_refused_levels(x=[0, 1, 2]), r"x.*column name"),
+        (_refused_levels(LEVELS, **NO_COLUMNS), r"x.*dataframe"),
+        (_refused_levels(LEVELS, [0, 1, 2], value=None), r"metric.*dataframe"),
+        (_refused_levels(LEVELS, [0, 1, 2], metric=None, build=_driver_tree), r"value.*dataframe"),
+        (_refused_levels(metric=None), r"metric"),
+        (_refused_levels(value=None, build=_driver_tree), r"value"),
+        (_refused_levels([1, 2]), r"series must be a mapping or a long dataframe"),
+        (_with_draws(LEVEL_DRAWS), r"samples.*series"),
+        (
+            lambda: _driver_waterfall(LEVELS, [0, 1, 2], samples=DRAW_FRAME, draw="draw"),
+            r"samples.*series",
+        ),
+        (_with_draws(DRAW_FRAME, draw=None), r"draw"),
+        (_refused_levels(draw="draw"), r"draw.*samples"),
+        (
+            _refused_levels(_edited(lambda row: None if _at(row, **AOV_Q2) else row)),
+            r"aov.*2026-Q2.*missing",
+        ),
+        (
+            _refused_levels(pl.DataFrame([*_level_rows(), *_level_rows()[-2:-1]])),
+            r"aov.*2026-Q2.*more than once",
+        ),
+        (
+            _refused_levels(
+                pl.DataFrame(
+                    _level_rows(
+                        ["Jan", "Feb", "Mar"], {k: LEVELS[k] for k in TITLES if k != "aov"}
+                    )
+                    + _level_rows(["Feb", "Jan", "Mar"], {"aov": LEVELS["aov"]})
+                )
+            ),
+            r"order.*sort",
+        ),
+        (
+            _refused_levels(_edited(lambda row: row | {"metric": "other"})),
+            r"metric.*no rows",
+        ),
+        (
+            _refused_levels(_edited(lambda row: None if _at(row, metric="aov") else row)),
+            r"missing an entry for 'aov'",
+        ),
+        (
+            _with_draws(
+                _edited(lambda row: None if _at(row, **AOV_DRAW) else row, _endpoint_rows())
+            ),
+            r"aov.*missing draw 2.*2026-Q1",
+        ),
+        (
+            _with_draws(
+                _edited(
+                    lambda row: (
+                        row | {"draw": row["draw"] + 1} if row["period"] == "2026-Q3" else row
+                    ),
+                    _endpoint_rows(),
+                )
+            ),
+            r"revenue.*missing draw 0.*2026-Q3",
+        ),
+        (
+            _with_draws(pl.DataFrame([*_endpoint_rows(), _endpoint_rows()[-1]])),
+            r"aov.*draw 3 more than once.*2026-Q3",
+        ),
+        (
+            _with_draws(
+                _edited(
+                    lambda row: None if _at(row, metric="aov", period="2026-Q3") else row,
+                    _endpoint_rows(),
+                )
+            ),
+            r"aov.*no draws.*2026-Q3",
+        ),
+        (
+            _with_draws(
+                _edited(
+                    lambda row: row | {"value": None} if _at(row, **AOV_DRAW) else row,
+                    _endpoint_rows(),
+                )
+            ),
+            r"aov.*2026-Q1.*missing.*draw 2",
+        ),
+        (
+            _refused_levels(_level_frame([timedelta(1), timedelta(2), timedelta(3)])),
+            r"period.*text",
+        ),
+        (_refused_levels(_level_frame([[1], [2], [3]])), r"period.*text"),
+        (
+            _refused_levels(pd.DataFrame(_level_rows([JAN, "Feb", "Mar"]))),
+            r"period.*text",
+        ),
+        (
+            _refused_levels(
+                pa.table(
+                    _level_frame(["Feb", "Jan"]).to_dict(as_series=False)
+                    | {
+                        "period": pa.DictionaryArray.from_arrays(
+                            [1, 0] * len(LEVELS), MONTHS, ordered=True
+                        )
+                    }
+                )
+            ),
+            r"period.*text",
+        ),
+        (_refused_levels(intervals=pl.DataFrame({"a": [1]})), r"intervals must be a mapping"),
+        (_refused_levels(_level_frame([None, "2026-Q2", "2026-Q3"])), r"period.*missing"),
+        (
+            _refused_levels(
+                _edited(lambda row: row | {"value": None} if _at(row, **AOV_Q2) else row)
+            ),
+            r"aov.*2026-Q2.*missing",
+        ),
+        (
+            _refused_levels(pl.DataFrame([*_level_rows(), _level_rows()[0] | {"metric": None}])),
+            r"metric column 'metric'.*missing",
+        ),
+    ],
+    ids=[
+        "coordinates-with-frame",
+        "column-with-mapping",
+        "metric-with-mapping",
+        "value-with-mapping",
+        "no-metric",
+        "no-value",
+        "series-a-list",
+        "frame-and-mapping-samples",
+        "mapping-and-frame-samples",
+        "samples-without-draw",
+        "draw-without-samples",
+        "missing-period",
+        "repeated-period",
+        "text-order-differs",
+        "no-node-rows",
+        "absent-child",
+        "missing-draw",
+        "draw-ids-differ-by-period",
+        "repeated-draw",
+        "no-draws-at-an-end",
+        "null-draw-value",
+        "durations",
+        "lists",
+        "mixed-types",
+        "pyarrow-ordered-dictionary",
+        "intervals-frame",
+        "null-period",
+        "null-level",
+        "null-metric",
+    ],
+)
+def test_levels_refused(make, match):
+    with pytest.raises(SpecError, match=match):
+        make()
