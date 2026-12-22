@@ -1292,9 +1292,10 @@ def DriverTree(
     of the child's period-to-period log changes. When the band includes no
     change, or no band can be calculated, the label is muted with a
     ``" · ns"`` marker. That means the change does not stand out from the
-    child's usual movement, not that nothing changed. The band is a rule of
-    thumb, not a statistical test: it allows for no trend or seasonality and
-    can rest on as few as two changes.
+    child's usual movement, not that nothing changed. With
+    ``direction="neutral"`` a label that has a band always takes the neutral
+    role. The band is a rule of thumb, not a statistical test: it allows for no
+    trend or seasonality and can rest on as few as two changes.
     """
     _validate_scalars(
         titles,
