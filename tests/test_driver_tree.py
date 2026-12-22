@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from coeftable._svg_layout import _projector
 from coeftable.cards.adornments import Callout, InlineSvg, TextBlock
 from coeftable.cards.chrome import DEFAULT_CHROME, CardChrome, line_height
 from coeftable.cards.measure import _budget, text_line_plan
@@ -32,7 +33,6 @@ from coeftable.graph.driver_tree import (
 )
 from coeftable.graph.honesty import RESIDUAL_WARN, identity_gap, log_ratio
 from coeftable.graph.timeline import TimelineEvent, default_period_label
-from coeftable.svg import _projector
 
 _FMT = Percent(decimals=1)
 
