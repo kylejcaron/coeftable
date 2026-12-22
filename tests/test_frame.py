@@ -7,8 +7,9 @@ import polars as pl
 import pytest
 
 from coeftable import Band, Rule
+from coeftable._ranges import _pad_domain
 from coeftable.format import CIStyle
-from coeftable.frame import _pad_domain, _plot_height, resolve
+from coeftable.frame import _plot_height, resolve
 from coeftable.spec import CoefTable, ColumnNotFoundError, Estimate, Forest, Scan, SpecError
 
 RAW = {

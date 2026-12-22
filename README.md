@@ -575,9 +575,21 @@ themes, no table required. Each function returns a complete `<svg>` string
 for embedding anywhere HTML goes:
 
 ```python
+from datetime import date
+
+import coeftable as ct
+import polars as pl
 from coeftable.plots import forest_bar, sparkline_bar
 from coeftable.theme import DEFAULT
-import coeftable as ct
+
+# One row per month.
+df = pl.DataFrame({
+    "month": [date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1)],
+    "revenue": [1.0, 1.5, 2.0],
+    "lo": [0.5, 1.0, 1.6],
+    "hi": [1.5, 2.0, 2.4],
+})
+line = sparkline_bar(data=df, x="month", y="revenue", lower="lo", upper="hi")
 
 bar = forest_bar(
     1.2, 0.4, 2.0,            # estimate, lower, upper
@@ -586,28 +598,86 @@ bar = forest_bar(
     color=DEFAULT.favorable,
     theme=DEFAULT,
 )
-
-line = sparkline_bar(
-    [0.0, 1.0, 2.0],          # x
-    [1.0, 1.5, 2.0],          # y
-    [0.5, 1.0, 1.6],          # lower
-    [1.5, 2.0, 2.4],          # upper
-    x_domain=(0.0, 2.0),
-    domain=(0.0, 3.0),
-    ref=0.0,
-    color=DEFAULT.favorable,
-    fmt=ct.Number(),
-    theme=DEFAULT,
-)
 ```
 
-Also exported: `sparkline_multi` + `Trace` for overlaid series,
-`forest_axis` / `sparkline_axis` for the shared axis footer under a column
-of plots, and `ResolvedRule` / `ResolvedBand` for reference lines and
-shaded intervals via each function's `annotations=` parameter. Because a
-standalone plot and a table column share one `Theme`, a report that mixes
-both stays visually consistent. `waterfall` is covered in its own section
-below.
+`data=` takes a long pandas, polars or pyarrow dataframe. The x column holds
+dates or numbers. The x range spans the points; the y range spans the values,
+the bounds and `ref`, plus a little padding. Pass `x_domain` or `domain` to set
+one yourself.
+
+**Several lines and an axis.** `sparkline_multi` draws one line per value of
+the `series` column. A standalone sparkline has no x-axis of its own, so draw
+one with `sparkline_axis` and place it underneath:
+
+```python
+from coeftable.plots import sparkline_axis, sparkline_multi
+
+# One row per month and arm.
+arms = pl.DataFrame({
+    "month": [date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1)] * 2,
+    "arm": ["Control"] * 3 + ["Treatment"] * 3,
+    "rate": [3.1, 3.0, 3.2, 3.1, 3.6, 4.1],
+})
+colors = {"Control": "#9E9E9E", "Treatment": "#4C72B0"}
+x_domain = (arms["month"].min(), arms["month"].max())
+
+lines = sparkline_multi(
+    data=arms, x="month", y="rate", series="arm",
+    series_colors=colors, x_domain=x_domain,
+)
+axis = sparkline_axis(
+    x_domain=x_domain, fmt=ct.DateAxis(), theme=DEFAULT, legend=list(colors.items())
+)
+html = lines + axis
+```
+
+Give the plot and the axis the same `x_domain`, and the same `width`, `inset`,
+`show_endpoint` and `endpoint_width` if you change them. If the plot has
+`show_y_axis=True`, also set its `domain` and `y_axis_fmt`, and pass them to the
+axis as `y_axis_domain` and `y_axis_fmt`.
+
+**Lists.** Without a dataframe, pass the points as lists, in the order to draw
+them:
+
+```python
+line = sparkline_bar([date(2026, 1, 1), date(2026, 2, 1)], [1.0, 1.2])
+```
+
+For several lines, pass `sparkline_multi` a list of `Trace` objects.
+
+**Coming from table sparklines.** The same columns have different names here:
+
+| `CoefTable.sparkline` | `sparkline_bar`, `sparkline_multi`, `Trend` |
+|---|---|
+| `value="revenue"` | `y="revenue"` |
+| `ci=("lo", "hi")` | `lower="lo", upper="hi"` |
+| `series="arm"` | `series="arm"` (`sparkline_multi` only) |
+
+Naming the bounds draws the ribbons. A table with `series` draws them only with
+`show_ribbon=True`.
+
+Tables default to `ref=0`, which draws a line at zero and stretches the y range to
+include it. These plots have no reference line unless you pass `ref`.
+
+**How dataframe rows are read.** These rules also apply to the card region
+[`Trend`](#metric-cards):
+
+- Rows are sorted by x, so they can come in any order.
+- An x that repeats within a line is an error: filter to one series or
+  aggregate first. Table sparklines keep repeated points.
+- A row without an x or series value is an error. A missing y leaves a gap.
+- An infinite value, or a lower bound above its upper bound, is an error.
+- Convert months stored as integers, such as `202612`, to dates. They are
+  otherwise read as plain numbers, which leaves a jump at each new year.
+- Convert a column of pandas periods with `.dt.to_timestamp()`.
+- Times with a time zone are placed and labelled in UTC. Mixing times with and
+  without a time zone is an error; table sparklines draw them together.
+
+`coeftable.plots` also has `forest_axis`, the shared axis under a column of
+forest plots, and `ResolvedRule` and `ResolvedBand`, which add reference lines
+and shaded intervals through [`annotations=`](#plot-annotations). Because a
+standalone plot and a table column share one `Theme`, a report that mixes both
+stays visually consistent. `waterfall` is covered in its own section below.
 
 ## Waterfall plots
 
@@ -928,6 +998,7 @@ dotplots remain static across tables, standalone SVGs, and cards; a dotplot Fore
 rejects `tooltip` instead of silently ignoring it.
 
 ```python
+from datetime import date
 from pathlib import Path
 
 import coeftable as ct
@@ -936,31 +1007,21 @@ from coeftable.cards import Card, Trend
 from coeftable.plots import sparkline_bar
 
 history = pl.DataFrame({
-    "metric": ["Revenue", "Revenue", "Revenue"],
-    "day": [0, 2, 4],
-    "estimate": [1.0, None, 5.0],
-    "n": [10, 20, 30],
+    "metric": ["Revenue"] * 5,
+    "day": [date(2026, 1, day) for day in range(5, 10)],
+    "estimate": [1.0, 1.4, None, 2.1, 2.6],
+    "n": [10, 20, 30, 40, 50],
 })
+tooltip = ct.Tooltip(
+    fields=[ct.TooltipField("n", label="Sample size")],
+    value_label="Revenue", x_label="Day",
+)
 table = ct.CoefTable(pl.DataFrame({"metric": ["Revenue"]}), rows="metric").sparkline(
-    "Trend", value="estimate", x="day", data=history, ylim=(0, 3),
-    tooltip=ct.Tooltip(
-        fields=[ct.TooltipField("n", label="Sample size")],
-        value_label="Revenue", x_label="Day",
-    ),
+    "Trend", value="estimate", x="day", data=history, tooltip=tooltip,
 )
-
-# These take arrays, so their extras are arrays too.
-extras = [ct.TooltipValues("Sample size", [10, 20, 30])]
-line = sparkline_bar(
-    [0, 2, 4], [1, None, 5], [None] * 3, [None] * 3,
-    x_domain=(0, 4), domain=(0, 3), ref=None, color="#4C72B0", fmt=ct.Number(),
-    tooltip=ct.Tooltip(value_label="Revenue", x_label="Day"), tooltip_values=extras,
-)
+line = sparkline_bar(data=history, x="day", y="estimate", tooltip=tooltip)
 card = Card("Revenue", content=[
-    Trend(
-        x=[0, 2, 4], y=[1, None, 5], x_domain=(0, 4), domain=(0, 3),
-        tooltip=ct.Tooltip(value_label="Revenue", x_label="Day"), tooltip_values=extras,
-    ),
+    Trend(data=history, x="day", y="estimate", tooltip=tooltip),
 ])
 fragment = table.as_raw_html() + line + card.as_raw_html()
 document = ct.interactive_html(fragment, full_document=True)
@@ -971,20 +1032,29 @@ Primary values are bold; the x coordinate is context, not the headline.
 `Tooltip(value_label="Sales", x_label="Date")` names both values explicitly.
 Labels default to `Value` and `x`; forest inspection uses only `value_label`.
 
-`TooltipField` binds **main-frame scalar columns for forest plots**, main-frame
-list columns for list-mode sparklines, **companion-frame scalar columns**
-when a sparkline has `data=`, and columns of the dataframe a `waterfall` or
-`Waterfall` is drawn from. Companion sorting applies the same permutation to
-the extra measures. List-mode drawing retains its input order. Extras never
-affect plot domains or make an otherwise blank table cell drawable.
+`TooltipField` names an extra column to show. Where it looks depends on the plot:
 
-`forest_bar` and card `Interval` accept `tooltip_values` of length one per
-field; `sparkline_bar` and `Trend` require each field to match the point arrays.
-For `sparkline_multi`, `tooltip_values` is an outer sequence aligned to the
-input traces: include an empty entry for any trace without extras. An empty
-outer sequence means no extras on any trace. `Trace` remains unchanged.
-Other direct plots and regions, and `DriverWaterfall`, reject
-`Tooltip.fields`; extra values without an enabled tooltip raise `SpecError`.
+| Plot | Column |
+|---|---|
+| Table forest plot | Scalar column of the main dataframe |
+| Table sparkline | List column of the main dataframe or, with `data=`, scalar column of that dataframe |
+| `sparkline_bar`, `sparkline_multi`, `Trend`, `waterfall`, `Waterfall` | Column of the dataframe the plot is drawn from |
+
+Each value stays with its row when rows are sorted. Extras never affect plot
+domains or make an otherwise blank table cell drawable.
+
+Plots given plain values instead of a dataframe reject `Tooltip.fields`, and
+`DriverWaterfall` always does. Pass `tooltip_values` beside `tooltip`, such as
+`tooltip_values=[ct.TooltipValues("Sample size", [10, 20, 30])]`:
+
+- `sparkline_bar` and `Trend` need one value per point, in the order of the points.
+- `sparkline_multi` takes one list of `TooltipValues` per trace, in the order of
+  the traces. Use an empty list for a trace without extras.
+- `forest_bar` and the card `Interval` need exactly one value per field.
+
+`tooltip_values` without a `tooltip` raises `SpecError`. So does
+`tooltip_values` beside the dataframe of a sparkline or `Trend`: name its
+columns in `Tooltip(fields=...)`.
 
 **Waterfalls.** With a dataframe that has one row per step, name extra columns
 in `Tooltip(fields=...)`, as below. With a list or `samples=`, pass
@@ -1043,11 +1113,10 @@ step bar by bar, in drawing order.
 `Tooltip(fmt=..., x_fmt=...)` overrides observation value/interval and x
 formatters independently. Otherwise the primary plot/region formatter is used
 for values (`Number()` for direct `forest_bar`). Numeric x defaults to
-`Number()`. Temporal table coordinates and `Trend(temporal=True)` use full
-`YYYY-MM-DD HH:MM:SS` coordinate dates, not contextual axis ticks such as “14”.
-These dates follow the existing epoch-coordinate convention formatted in UTC;
-this does not reinterpret the source timezone. Direct numeric emitters need
-an explicit `x_fmt` for date coordinates. Each extra field has its own `fmt`;
+`Number()`. Dates show in full, as `YYYY-MM-DD HH:MM:SS` in UTC, not as
+contextual axis ticks such as “14”. For `sparkline_bar` and `sparkline_multi`,
+pass dates, or an `x_fmt` if x holds seconds since 1970. `Trend` also takes such
+seconds with `temporal=True`. Each extra field has its own `fmt`;
 null/NaN extras display “—” without invoking it. Formatters must return strings.
 
 **Input.** Focus an enabled plot, then use Left/Right, Home/End, or Escape.
@@ -1087,20 +1156,28 @@ tables. Metric cards are provided under the stable `coeftable.cards`
 namespace rather than the top-level `coeftable` namespace.
 
 ```python
+from datetime import date
+
 import coeftable as ct
+import polars as pl
 from coeftable.cards import Card, CardGrid, Diagnostics, Event, Events, Metric, Trend
 
-events = Events([Event("launch", "#4C72B0", at=2.0)])
+# One row per week.
+weekly = pl.DataFrame({
+    "week": [date(2026, 1, 5), date(2026, 1, 12), date(2026, 1, 19), date(2026, 1, 26)],
+    "lift": [0.6, 1.8, 2.7, 3.4],
+    "lo": [-2.4, -0.9, 0.3, 1.2],
+    "hi": [3.6, 4.5, 5.1, 5.7],
+})
+events = Events([Event("launch", "#4C72B0", at=date(2026, 1, 15))])
 revenue = Card(
     "Revenue",
     subtitle="weekly lift vs control",
     content=[
         Metric(3.4, ct.Percent(signed=True), ci=(1.2, 5.7), ref=0.0),
         Trend(
-            x=(0, 1, 2, 3), y=(0.3, 0.8, 1.1, 1.5),
-            lower=(-0.1, 0.3, 0.6, 0.9), upper=(0.7, 1.3, 1.6, 2.1),
-            x_domain=(0, 3), domain=(-0.5, 2.5), ref=0.0,
-            annotations=events.rules(),
+            data=weekly, x="week", y="lift", lower="lo", upper="hi",
+            ref=0.0, annotations=events.rules(),
         ),
         Diagnostics("diagnostics", [("n", 412), ("sigma", 0.8)]),
         events,
@@ -1108,6 +1185,10 @@ revenue = Card(
 )
 grid = CardGrid([revenue, revenue.with_theme(ct.theme.BLUE)])
 ```
+
+A `Trend` draws one line and its own x-axis. If the dataframe holds several
+series, filter it to one first. Rows are read as described in
+[Standalone plots](#standalone-plots), and lists work here too.
 
 A `Card` (or `CardGrid`) left as the last notebook expression renders
 itself; `as_raw_html()` is the string entry point. Cards are fixed-width
@@ -1726,6 +1807,42 @@ the Sparkline y-domain and clip or omit distant marks. Annotations supplement
 rather than replace
 `ref`: `ref` remains the built-in semantic reference that controls colors and
 its optional dashed line.
+
+On standalone plots and the card regions `Trend` and `QuantileDotplot`,
+`annotations=` takes `ResolvedRule` and `ResolvedBand` from `coeftable.plots`.
+These hold positions, not column names, and have no defaults:
+
+```python
+from datetime import date
+
+from coeftable.plots import ResolvedRule, sparkline_bar
+
+launch = ResolvedRule(
+    at=date(2026, 1, 15),
+    axis="x",
+    layer="overlay",       # or "underlay"
+    affect_domain=True,
+    color="#C44E52",       # None uses the theme's axis color
+    opacity=1.0,
+    width=1.0,
+    dash="dashed",         # or "solid", "dotted"
+)
+line = sparkline_bar(
+    [date(2026, 1, 1), date(2026, 2, 1)], [1.0, 1.2], annotations=[launch]
+)
+```
+
+On a `Trend`, `sparkline_bar` or `sparkline_multi` whose x values are dates,
+give x-axis positions as dates too: `at` for a rule, `start` and `end` for a
+band.
+
+If you set the range yourself, a `Trend` raises `SpecError` for an annotation
+outside it that has `affect_domain=True`. The plot functions leave it out, and
+draw only the part of a band that is inside the range.
+
+In a card, `Event(..., at=...)` takes a date in the same way, and
+`Events.rules()` turns the events into rules for the plot. These rules never
+widen the x range: an event outside it gets no line, but `Events` still lists it.
 
 ## Development checks
 

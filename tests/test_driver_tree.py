@@ -1160,6 +1160,7 @@ def test_a_residual_touching_zero_renders_without_a_ribbon():
     assert trend.y == (0.0, 85.0, 91.0)
     assert trend.lower is None
     assert trend.upper is None
+    assert trend.domain is not None
     assert trend.domain[0] < trend.domain[1]  # non-degenerate despite the touched zero
     assert "Unattributed" in report.as_raw_html()
 
@@ -1168,9 +1169,11 @@ def test_a_residual_that_over_explains_the_parent_is_negative_and_still_renders(
     report = _negative_residual_fixture()
     trend = _trend_for(report, "resid_outlay_channel_o")
     assert trend.y == (-100.0, -110.0, -109.0)
+    assert not isinstance(trend.y, str)
     assert all(value is not None and value < 0 for value in trend.y)
     assert trend.lower is None
     assert trend.upper is None
+    assert trend.domain is not None
     assert trend.domain[0] < trend.domain[1]
     assert "Unattributed" in report.as_raw_html()
 
@@ -1181,6 +1184,7 @@ def test_a_normal_positive_node_series_still_gets_its_ribbon():
     trend = _trend_for(report, "paid")
     assert trend.lower is not None
     assert trend.upper is not None
+    assert trend.domain is not None
     assert trend.domain[0] < trend.domain[1]
 
 
