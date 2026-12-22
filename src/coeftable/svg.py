@@ -14,6 +14,8 @@ from typing import Any, Literal, NamedTuple, cast
 from narwhals.typing import IntoDataFrame
 
 from coeftable._points import (
+    as_float,
+    as_float_range,
     fit_ranges,
     place_x,
     read_lines,
@@ -21,6 +23,7 @@ from coeftable._points import (
     refuse_date_marks,
     refuse_date_range,
     refuse_frame_as_traces,
+    refuse_tooltip_fields,
 )
 from coeftable._ranges import series_color
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
@@ -1699,6 +1702,9 @@ def _draw_sparkline(
         _aligned_trace(trace, prefix=f"traces[{i}]." if len(traces) > 1 else "", name=name)
         for i, trace in enumerate(traces)
     )
+    refuse_tooltip_fields(tooltip, name=name)
+    domain = None if domain is None else as_float_range(domain)
+    ref = as_float(ref)
     refuse_date_range(domain, ref, name=name)
     placed = place_x([trace.x for trace in traces], x_domain, annotations, name=name)
     x_domain, domain = fit_ranges(
@@ -1954,8 +1960,7 @@ def _frame_traces(
         )
         for index, line in enumerate(lines)
     ]
-    extras = [] if tooltip is None else [line.tooltip_values for line in lines]
-    return traces, tooltip, extras
+    return traces, tooltip, [line.tooltip_values for line in lines]
 
 
 def sparkline_multi(  # noqa: PLR0913
@@ -1996,8 +2001,9 @@ def sparkline_multi(  # noqa: PLR0913
     Rows of a dataframe may come in any order: each line is sorted by `x`. Lines are
     ordered by series value and take the theme's series colours in that order, as in
     `CoefTable.sparkline`. An `x` that repeats within a series is refused, so filter or
-    aggregate first. Numeric columns are read as floats, so a custom `fmt` receives a
-    float. Traces are drawn in the order given and may repeat `x`.
+    aggregate first. An infinite value, or a lower bound above its upper, is refused.
+    Numeric columns are read as floats, so a custom `fmt` receives a float. Traces are
+    drawn in the order given and may repeat `x`.
 
     ``tooltip`` enables passive metadata. ``tooltip_values`` is aligned to
     input traces (empty entries are allowed), with each field matching that
@@ -2020,6 +2026,7 @@ def sparkline_multi(  # noqa: PLR0913
     dates too, and tooltips show dates. Times with a time zone are placed in UTC and
     cannot be mixed with times without one; a plain `date` means midnight on the
     plot's axis and fits beside either. A missing `x` is a gap.
+    A `Decimal` in `x_domain`, `domain` or `ref` is read as a float.
 
     Parameters
     ----------
@@ -2197,9 +2204,10 @@ def sparkline_bar(
         sparkline_bar(data=df, x="month", y="revenue", lower="lo", upper="hi")
 
     Rows of a dataframe may come in any order: they are sorted by `x`. An `x` that
-    repeats is refused, so filter to one series or aggregate first. Numeric columns are
-    read as floats, so a custom `fmt` receives a float. Sequences are drawn in the
-    order given and may repeat `x`.
+    repeats is refused, so filter to one series or aggregate first. An infinite value, or
+    a lower bound above its upper, is refused. Numeric columns are read as floats, so a
+    custom `fmt` receives a float. Sequences are drawn in the order given and may
+    repeat `x`.
 
     ``tooltip`` enables passive metadata for horizontal inspection;
     ``tooltip_values`` fields must match the point arrays. With a dataframe, use
@@ -2244,6 +2252,7 @@ def sparkline_bar(
     dates too, and tooltips show dates. Times with a time zone are placed in UTC and
     cannot be mixed with times without one; a plain `date` means midnight on the
     plot's axis and fits beside either. A missing `x` is a gap.
+    A `Decimal` in `x_domain`, `domain` or `ref` is read as a float.
 
     Draws one trace as `sparkline_multi` does, from flat parallel arrays and a
     single `color`.
@@ -2332,7 +2341,7 @@ def sparkline_bar(
             tooltip=tooltip,
             tooltip_values=tooltip_values,
         )
-        _, x, y, lower, upper, tooltip_values, _ = line
+        x, y, lower, upper, tooltip_values = line[1:]
     if (lower is None) != (upper is None):
         raise SpecError("sparkline_bar: lower and upper must be provided together")
     if lower is None or upper is None:
@@ -2513,6 +2522,7 @@ def sparkline_axis(
     placed = place_x((), x_domain, (), name="sparkline_axis", temporal=temporal)
     x_domain, temporal = cast("tuple[float, float]", placed.x_domain), placed.temporal
     low, high = x_domain
+    y_axis_domain = None if y_axis_domain is None else as_float_range(y_axis_domain)
     if (y_axis_domain is None) != (y_axis_fmt is None):
         raise SpecError("sparkline_axis y_axis_domain and y_axis_fmt must be provided together.")
     x_gutter = (
@@ -2783,7 +2793,7 @@ def quantile_dotplot(
     overriding ``color``. ``color_domain`` defaults to the plot domain; pass
     the same limits to separate plots and their axes to compare colours.
     """
-    annotations = tuple(annotations)
+    annotations = tuple(annotations or ())
     refuse_date_marks(annotations, name="quantile_dotplot")
     colors = _dotplot_color_domain(gradient, color_domain, domain)
     values = prepare_dots(samples=samples, quantiles=quantiles, dot_count=dot_count)

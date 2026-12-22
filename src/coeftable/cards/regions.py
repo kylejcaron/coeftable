@@ -15,14 +15,16 @@ from narwhals.typing import IntoDataFrame
 from coeftable._long_frame import step_inputs
 from coeftable._points import (
     PlacedX,
+    as_float,
+    as_float_range,
     fit_ranges,
     is_date,
     is_missing_x,
     place_x,
     read_lines,
-    refuse_bad_values,
     refuse_column_names,
     refuse_date_marks,
+    refuse_tooltip_fields,
 )
 from coeftable._waterfall_svg import _emitter_layout, render_waterfall
 from coeftable.annotations import (
@@ -405,7 +407,8 @@ class Trend(Region):
         Trend(data=df, x="month", y="revenue", lower="lo", upper="hi")
 
     Its rows may come in any order: they are sorted by ``x``. A missing or repeated ``x``
-    is refused, so filter to one series or aggregate first. A missing ``y`` is a gap.
+    is refused, so filter to one series or aggregate first. A missing ``y`` is a gap; an
+    infinite value, or a lower bound above its upper, is refused.
     Numeric columns are read as floats, so a custom ``fmt`` receives a float.
     Without ``data`` they are sequences, drawn in the order given.
 
@@ -422,7 +425,8 @@ class Trend(Region):
 
     An omitted ``x_domain`` spans ``x``. An omitted ``domain`` spans ``y``, ``lower``,
     ``upper`` and ``ref``, plus 8% padding. Both also span annotations with
-    ``affect_domain=True``. The rules of ``Events`` never widen a range. Ranges are
+    ``affect_domain=True``. The rules of ``Events`` never widen a range. A ``Decimal`` in
+    ``x_domain``, ``domain`` or ``ref`` is read as a float. Ranges are
     worked out when the card is drawn, so a copy made with `dataclasses.replace` fits
     its own values.
 
@@ -469,6 +473,7 @@ class Trend(Region):
             refuse_column_names(
                 name="Trend", x=self.x, y=self.y, lower=self.lower, upper=self.upper
             )
+            refuse_tooltip_fields(self.tooltip, name="Trend")
         else:
             self._read_data()
         x = _canonical(self.x, name="Trend.x")
@@ -511,9 +516,12 @@ class Trend(Region):
                     raise SpecError(f"Trend.lower[{index}] must not exceed Trend.upper[{index}]")
 
         if self.x_domain is not None:
-            _set(self, "x_domain", _canonical_x_domain(self.x_domain, name="Trend.x_domain"))
+            x_domain = as_float_range(_canonical(self.x_domain, name="Trend.x_domain"))
+            _set(self, "x_domain", _canonical_x_domain(x_domain, name="Trend.x_domain"))
         if self.domain is not None:
-            _set(self, "domain", _canonical_domain(self.domain, name="Trend.domain"))
+            domain = as_float_range(_canonical(self.domain, name="Trend.domain"))
+            _set(self, "domain", _canonical_domain(domain, name="Trend.domain"))
+        _set(self, "ref", as_float(self.ref))
         _require_finite_number(self.ref, name="Trend.ref", optional=True)
         _require_callable(self.fmt, name="Trend.fmt")
         _require_callable(self.axis_fmt, name="Trend.axis_fmt", optional=True)
@@ -545,14 +553,6 @@ class Trend(Region):
             upper=self.upper,
             tooltip=self.tooltip,
             tooltip_values=_canonical(self.tooltip_values, name="Trend.tooltip_values"),
-        )
-        # Checked here, while the names and the caller's row numbers are still known.
-        refuse_bad_values(
-            line,
-            name="Trend",
-            y=cast(str, self.y),
-            lower=cast("str | None", self.lower),
-            upper=cast("str | None", self.upper),
         )
         for name in ("x", "y", "lower", "upper", "tooltip_values"):
             _set(self, name, getattr(line, name))

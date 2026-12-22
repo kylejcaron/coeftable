@@ -242,6 +242,48 @@ def test_defaults():
     )
     assert sparkline_bar([0, 1], [1.0, 2.0], annotations=NONE) == sparkline_bar([0, 1], [1.0, 2.0])
     assert _forest(annotations=NONE) == _forest()
+    assert _dotplot(annotations=NONE) == _dotplot()
+    points: dict[str, Any] = {"x": [0, 1], "y": [1.0, 2.0], "show_y_axis": True}
+    assert _html(Trend(**points)) == _html(Trend(**points, x_domain=(0, 1), domain=(0.92, 2.08)))
+
+
+def test_default_colors_come_from_the_theme():
+    theme = replace(DEFAULT, neutral="#010101", muted="#020202", series_palette=("#030303",))
+    assert 'stroke="#010101"' in sparkline_bar([0, 1], [1.0, 2.0], theme=theme)
+    lines = _multi(ref=1.0, theme=theme)
+    assert 'stroke="#020202"' in lines and 'stroke="#030303"' in lines
+
+
+def test_decimal_ranges_and_ref_draw_as_floats():
+    def drawn(number):
+        given: dict[str, Any] = {
+            "x_domain": (number(0), number(4)),
+            "domain": (number("0.5"), number(3)),
+            "ref": number(1),
+        }
+        return [
+            sparkline_bar([0, 1, 2, 3], Y, **given),
+            sparkline_multi([_trace([0, 1, 2, 3])], **given),
+            _html(Trend(x=[0, 1, 2, 3], y=Y, **given)),
+            sparkline_axis(
+                x_domain=given["x_domain"],
+                y_axis_domain=given["domain"],
+                y_axis_fmt=Number(),
+                fmt=Number(),
+                theme=DEFAULT,
+            ),
+        ]
+
+    assert drawn(Decimal) == drawn(float)
+
+
+def test_own_tooltip_dates_are_kept():
+    tooltip = Tooltip(x_fmt=lambda seconds: "own text")
+    for html in (
+        sparkline_bar(MONTHS, Y, tooltip=tooltip),
+        _html(Trend(x=MONTHS, y=Y, tooltip=tooltip)),
+    ):
+        assert html.count("own text") == len(MONTHS)
 
 
 def test_date_edges():
@@ -256,6 +298,9 @@ def test_date_edges():
     assert sparkline_bar(times, Y, annotations=[_rule(LAUNCH)]) == sparkline_bar(
         times, Y, annotations=[_rule(datetime(2026, 2, 14, tzinfo=UTC))]
     )
+    hours = [datetime(2026, 1, 1, hour) for hour in (0, 1, 6, 12)]
+    numpy_hours: Any = np.array(hours, "datetime64[h]")
+    assert sparkline_bar(numpy_hours, Y) == sparkline_bar(hours, Y)
     assert "<polyline" in sparkline_bar([date(1950, 1, 1), date(1960, 1, 1)], [1.0, 2.0])
 
 
@@ -426,6 +471,12 @@ def _trend(columns=None, **options):
     return Trend(**given)
 
 
+def _bar(columns):
+    """Return the line and ribbon of a dataframe of `columns`."""
+    data = pl.DataFrame(columns)
+    return sparkline_bar(data=data, x="month", y="revenue", lower="lo", upper="hi")
+
+
 def _multi(rows=ARMS, **options):
     """Return the lines of a dataframe of `rows`, with some arguments replaced."""
     data = pl.DataFrame(rows)
@@ -456,6 +507,16 @@ def test_trend_from_frame(frame):
         x=MONTHS, y=Y, lower=LO, upper=HI, tooltip=Tooltip(), tooltip_values=[ORDER_VALUES]
     )
     assert _html(trend) == _html(by_hand)
+
+
+def test_given_ranges_win_over_the_dataframe():
+    given: dict[str, Any] = {"x_domain": (MONTHS[0], date(2026, 6, 1)), "domain": (0.0, 5.0)}
+    assert _html(_trend(**given)) == _html(Trend(x=MONTHS, y=Y, **given))
+    data = pl.DataFrame(ROWS)
+    assert sparkline_bar(data=data, x="month", y="revenue", **given) == sparkline_bar(
+        MONTHS, Y, **given
+    )
+    assert _multi(**given) == sparkline_multi([_arm("control", 0), _arm("variant", 1)], **given)
 
 
 def test_bar_from_frame():
@@ -533,11 +594,8 @@ def test_frame_edges():
         [control._replace(color=DEFAULT.series_color(0)), _arm("variant", 1)]
     )
 
-    # Only `Trend` refuses these; the functions draw them, as they do from lists.
-    odd = {"revenue": [1.0, float("inf"), 1.2, 1.9], "lo": [5.0, *LO[1:]]}
-    assert sparkline_bar(
-        data=pl.DataFrame(ROWS | odd), x="month", y="revenue", lower="lo", upper="hi"
-    ) == sparkline_bar(MONTHS, odd["revenue"], odd["lo"], HI)
+    touching = {"lo": [Y[0], *LO[1:]], "hi": [Y[0], *HI[1:]]}
+    assert _bar(ROWS | touching) == sparkline_bar(MONTHS, Y, touching["lo"], touching["hi"])
 
     gap = [Y[0], None, *Y[2:]]
     assert _html(_trend({"revenue": gap})) == _html(Trend(x=MONTHS, y=gap))
@@ -653,6 +711,16 @@ REPEATED_ARM = [*ARMS, next(row for row in ARMS if row["arm"] == "control")]
             "^Trend: column 'lo' must not exceed column 'hi', but row 0 holds 1.0 and 0.5",
         ),
         (
+            lambda: _bar(SHUFFLED | {"revenue": [float("inf"), 1.0, 2.0, 3.0]}),
+            SpecError,
+            "^sparkline_bar: column 'revenue' must be finite or missing, but row 0 holds inf",
+        ),
+        (
+            lambda: _multi([*ARMS[:5], ARMS[5] | {"lo": 9.0}, *ARMS[6:]], lower="lo", upper="hi"),
+            SpecError,
+            "^sparkline_multi: column 'lo' must not exceed column 'hi', but row 5 holds 9.0 ",
+        ),
+        (
             lambda: _trend(
                 data=pd.DataFrame(ROWS | {"month": [LAUNCH, *AWARE[:2], datetime(2026, 5, 1)]})
             ),
@@ -675,8 +743,24 @@ REPEATED_ARM = [*ARMS, next(row for row in ARMS if row["arm"] == "control")]
         (
             lambda: _trend(tooltip=Tooltip(), tooltip_values=[ORDER_VALUES]),
             SpecError,
-            "^Trend: tooltip_values",
+            r"^Trend: tooltip_values .*copy.*tooltip_values=\(\)",
         ),
+        (
+            lambda: Trend(x=MONTHS, y=Y, tooltip=ORDERS),
+            SpecError,
+            "^Trend: .*data=.*TooltipValues",
+        ),
+        (
+            lambda: sparkline_bar(MONTHS, Y, tooltip=ORDERS),
+            SpecError,
+            "^sparkline_bar: .*data=.*TooltipValues",
+        ),
+        (
+            lambda: sparkline_multi([_trace(MONTHS)], tooltip=ORDERS),
+            SpecError,
+            "^sparkline_multi: .*data=.*TooltipValues",
+        ),
+        (lambda: _forest(tooltip=ORDERS), SpecError, "^Direct plots require TooltipValues"),
         (lambda: _trend(lower="lo"), SpecError, "^Trend: .*together"),
         (
             lambda: _multi(data=None, traces=pl.DataFrame(ARMS)),

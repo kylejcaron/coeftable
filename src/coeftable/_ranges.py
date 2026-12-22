@@ -115,7 +115,11 @@ def _bucket_domain(
     required: Sequence[float] = (),
     symmetric: bool = False,
 ) -> tuple[float, float]:
-    """Resolve one domain bucket for `Sparkline.prepare` or `Forest.prepare`.
+    """Resolve one y-domain or x-domain for a table column or a standalone plot.
+
+    `Sparkline.prepare` and `Forest.prepare` call it once per bucket of rows that share a
+    scale. `Trend`, `sparkline_bar` and `sparkline_multi` call it through `fit_ranges`
+    for their y range, with only `values`, `ref` and `required`.
 
     `override` wins outright; otherwise a tight fit uses all `values` and
     a robust fit first applies an IQR/Tukey fence. Required annotation

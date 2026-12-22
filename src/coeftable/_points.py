@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from datetime import date, datetime
+from decimal import Decimal
 from itertools import chain, pairwise
 from math import isfinite
 from typing import Any, Literal, NamedTuple, cast
@@ -65,8 +66,6 @@ class Line(NamedTuple):
         The interval bounds, or None when the caller named no columns for them.
     tooltip_values
         The values of the tooltip's fields.
-    rows
-        The dataframe row each point came from.
     """
 
     key: Any
@@ -75,7 +74,6 @@ class Line(NamedTuple):
     lower: list[float | None] | None
     upper: list[float | None] | None
     tooltip_values: tuple[TooltipValues, ...]
-    rows: list[int]
 
 
 class LineInputs(NamedTuple):
@@ -135,6 +133,16 @@ def _marker_positions(
 
 def _date_refused(label: str, *, axis: str, name: str) -> SpecError:
     return SpecError(f"{name}: {label} is a date, but the {axis}-axis takes numbers")
+
+
+def as_float(value: Any) -> Any:
+    """Return a `Decimal` as a float, and anything else as it came."""
+    return float(value) if isinstance(value, Decimal) else value
+
+
+def as_float_range(values: Iterable[Any]) -> tuple[Any, ...]:
+    """Return the ends of a range as a tuple, with each `Decimal` as a float."""
+    return tuple(map(as_float, values))
 
 
 def refuse_date_marks(annotations: Sequence[ResolvedAnnotation], *, name: str) -> None:
@@ -283,7 +291,8 @@ def place_x(
 
     A date becomes seconds since 1970 in UTC, and a plain `date` means midnight there.
     A numpy datetime64 is a time without a time zone.
-    Numbers come back as the objects given, after one scan of their types.
+    Numbers come back as the objects given, after one scan of their types, except that
+    a `Decimal` in `x_domain` becomes a float.
 
     Parameters
     ----------
@@ -312,7 +321,7 @@ def place_x(
     """
     # Each is read more than once, so an iterator is kept as a tuple.
     annotations = tuple(annotations or ())
-    x_domain = None if x_domain is None else tuple(x_domain)
+    x_domain = None if x_domain is None else as_float_range(x_domain)
     kinds: set[type] = set()
     for x in xs:
         kinds.update(map(type, x))
@@ -429,6 +438,28 @@ def refuse_column_names(*, name: str, x: object, y: object, lower: object, upper
             )
 
 
+def refuse_tooltip_fields(tooltip: Tooltip | None, *, name: str) -> None:
+    """Refuse tooltip fields that no dataframe was read for.
+
+    Parameters
+    ----------
+    tooltip
+        The caller's tooltip.
+    name
+        The surface to name in errors.
+
+    Raises
+    ------
+    SpecError
+        When `tooltip` still has fields.
+    """
+    if tooltip is not None and tooltip.fields:
+        raise SpecError(
+            f"{name}: Tooltip(fields=...) names dataframe columns; pass the dataframe as data=, "
+            "or use tooltip_values=[TooltipValues(...)] instead"
+        )
+
+
 def _x_values(frame: nw.DataFrame[Any], column: str, *, name: str) -> list[Any]:
     """Read an x column as floats, or as dates left as they are; refuse anything else."""
     values = frame.get_column(column).to_list()
@@ -472,37 +503,22 @@ def _rows_by_series(frame: nw.DataFrame[Any], series: str, *, name: str) -> dict
     return rows
 
 
-def refuse_bad_values(
-    line: Line, *, name: str, y: str, lower: str | None, upper: str | None
-) -> None:
-    """Refuse infinite values and crossed bounds, naming the dataframe's columns and row.
+def _refuse_bad_values(named: Sequence[tuple[str, Sequence[float | None]]], *, name: str) -> None:
+    """Refuse infinite values and crossed bounds, which would break the drawn line.
 
-    Parameters
-    ----------
-    line
-        The points read from the dataframe.
-    name
-        The surface to name in errors.
-    y, lower, upper
-        The columns that `line` was read from.
-
-    Raises
-    ------
-    SpecError
-        When a y value or bound is infinite, or a lower bound is above its upper bound.
+    `named` holds each column's name and values: y, then lower and upper if there are any.
     """
-    for column, values in ((y, line.y), (lower, line.lower), (upper, line.upper)):
-        if values is None:
-            continue
-        for row, value in zip(line.rows, values, strict=True):
+    for column, values in named:
+        for row, value in enumerate(values):
             if value is not None and not isfinite(value):
                 raise SpecError(
                     f"{name}: column {column!r} must be finite or missing, but row {row} "
                     f"holds {value!r}"
                 )
-    if line.lower is None or line.upper is None:
+    if len(named) == 1:
         return
-    for row, low, high in zip(line.rows, line.lower, line.upper, strict=True):
+    _, (lower, lowers), (upper, uppers) = named
+    for row, (low, high) in enumerate(zip(lowers, uppers, strict=True)):
         if low is not None and high is not None and low > high:
             raise SpecError(
                 f"{name}: column {lower!r} must not exceed column {upper!r}, but row {row} "
@@ -548,8 +564,9 @@ def read_lines(
     ------
     SpecError
         When `data` is not a dataframe with rows, the arguments do not name its columns,
-        or an x value is missing, repeated in one line or neither number nor date; or
-        when x mixes times with and without a time zone.
+        or an x value is missing, repeated in one line or neither number nor date; when
+        x mixes times with and without a time zone; or when a y value or bound is
+        infinite, or a lower bound is above its upper bound.
     ColumnNotFoundError
         When a named column is absent.
     """
@@ -568,9 +585,15 @@ def read_lines(
     if (lower is None) != (upper is None):
         raise SpecError(f"{name}: lower and upper must be provided together")
     if tooltip_values:
+        # Only a Trend can be copied; its copies carry the values of the first dataframe.
+        copying = (
+            ", and to copy a Trend with `replace`, also pass tooltip_values=()"
+            if name == "Trend"
+            else ""
+        )
         raise SpecError(
             f"{name}: tooltip_values are matched by position, and data is sorted; "
-            "name columns in Tooltip(fields=...) instead"
+            f"name columns in Tooltip(fields=...) instead{copying}"
         )
     x, y = cast(str, x), cast(str, y)
     fields = () if tooltip is None else tooltip.fields
@@ -585,8 +608,13 @@ def read_lines(
     xs = _x_values(frame, x, name=name)
     positions = cast("Sequence[float]", place_x([xs], None, (), name=name).xs[0])
     ys = _numbers(frame, y, name=name)
-    lowers = _numbers(frame, lower, name=name) if isinstance(lower, str) else None
-    uppers = _numbers(frame, upper, name=name) if isinstance(upper, str) else None
+    lowers = uppers = None
+    if isinstance(lower, str) and isinstance(upper, str):
+        lowers = _numbers(frame, lower, name=name)
+        uppers = _numbers(frame, upper, name=name)
+        _refuse_bad_values(((y, ys), (lower, lowers), (upper, uppers)), name=name)
+    else:
+        _refuse_bad_values(((y, ys),), name=name)
     extras = [(field, frame.get_column(field.source).to_list()) for field in fields]
     groups = (
         _rows_by_series(frame, series, name=name)
@@ -616,7 +644,6 @@ def read_lines(
                 tuple(
                     _field_values(field, [column[row] for row in rows]) for field, column in extras
                 ),
-                rows,
             )
         )
     return LineInputs(
