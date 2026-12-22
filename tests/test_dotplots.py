@@ -1,9 +1,14 @@
 from fractions import Fraction
 
+import numpy as np
+import pandas as pd
+import polars as pl
+import pyarrow as pa
 import pytest
 
 from coeftable.dotplots import inverse_empirical_quantile, layout_dots, prepare_dots
 from coeftable.errors import SpecError
+from coeftable.waterfall import Step
 
 
 def test_inverse_empirical_quantile_edges():
@@ -106,3 +111,18 @@ def test_partial_bins_and_reference_atoms_never_cross_or_overlap(domain, ref):
         assert (dot.value > ref) == (dot.x > project(ref))
         for other in result.dots[:i]:
             assert (dot.x - other.x) ** 2 + ((dot.level - other.level) * 7) ** 2 >= 49
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        np.array([3.0, 1.0, 2.0]),
+        pd.Series([3.0, 1.0, 2.0]),
+        pl.Series([3.0, 1.0, 2.0]),
+        pa.chunked_array([[3.0], [1.0, 2.0]]),
+    ],
+    ids=["numpy", "pandas", "polars", "pyarrow"],
+)
+def test_samples_accept_arrays_and_dataframe_columns(column):
+    assert prepare_dots(samples=column, dot_count=3).quantiles == (1.0, 2.0, 3.0)
+    assert Step("a", samples=column).samples == (3.0, 1.0, 2.0)

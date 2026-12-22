@@ -10,7 +10,7 @@ from numbers import Real
 from statistics import fmean
 from typing import Literal, cast
 
-from coeftable.dotplots import inverse_empirical_quantile
+from coeftable.dotplots import inverse_empirical_quantile, plain_list
 from coeftable.errors import SpecError
 from coeftable.format import Format, Number, _formatted
 from coeftable.svg import _nice_step
@@ -43,10 +43,7 @@ def _pair(value: object, *, name: str) -> tuple[float, float]:
 
 
 def _draws(value: object, *, name: str) -> tuple[float, ...]:
-    # Arrays (numpy, Arrow-backed pandas cells) are not collections.abc.Sequence.
-    to_list = getattr(value, "tolist", None)
-    if callable(to_list):
-        value = to_list()
+    value = plain_list(value)
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise SpecError(f"{name} must be a sequence of finite numbers")
     return tuple(_finite(item, name=f"{name}[{index}]") for index, item in enumerate(value))

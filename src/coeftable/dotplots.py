@@ -40,6 +40,19 @@ class DotLayout:
     levels: int
 
 
+def plain_list(value: object) -> object:
+    """Unwrap an array or dataframe column to a list; return anything else unchanged.
+
+    numpy arrays and pandas, polars and pyarrow columns are not
+    ``collections.abc.Sequence``, and each names its conversion differently.
+    """
+    for name in ("tolist", "to_list", "to_pylist"):
+        convert = getattr(value, name, None)
+        if callable(convert):
+            return convert()
+    return value
+
+
 def inverse_empirical_quantile(sorted_values: Sequence[float], p: Fraction) -> float:
     """Return the smallest value whose empirical CDF reaches `p`.
 
@@ -77,10 +90,7 @@ def prepare_dots(
     ):
         raise SpecError(f"{context}: dot_count must be an integer >= 2")
     raw = samples if samples is not None else quantiles
-    # Arrow-to-pandas list cells are arrays, not collections.abc.Sequence.
-    to_list = getattr(raw, "tolist", None)
-    if callable(to_list):
-        raw = to_list()
+    raw = plain_list(raw)
     if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
         raise SpecError(f"{context}: distribution must be a sequence of finite numbers")
     values = []
