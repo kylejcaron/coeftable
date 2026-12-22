@@ -771,6 +771,7 @@ def test_every_graph_module_imports_only_foundation_or_cards_roots():
         "theme",
         "format",
         "svg",
+        "_svg_layout",
         "annotations",
         "errors",
         # Foundation-layer plot modules `DriverWaterfall` draws through.
