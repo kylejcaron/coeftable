@@ -254,12 +254,13 @@ def test_default_colors_come_from_the_theme():
     assert 'stroke="#020202"' in lines and 'stroke="#030303"' in lines
 
 
-def test_decimal_ranges_and_ref_draw_as_floats():
+def test_decimal_ranges_ref_and_markers_draw_as_floats():
     def drawn(number):
         given: dict[str, Any] = {
             "x_domain": (number(0), number(4)),
             "domain": (number("0.5"), number(3)),
             "ref": number(1),
+            "annotations": [_rule(number(2)), _rule(number("1.5"), axis="y")],
         }
         return [
             sparkline_bar([0, 1, 2, 3], Y, **given),

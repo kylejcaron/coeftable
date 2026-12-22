@@ -271,6 +271,15 @@ def _position(value: Any) -> Any:
     return _epoch_seconds(value) if isinstance(value, date) else value
 
 
+def _float_mark(mark: ResolvedAnnotation) -> ResolvedAnnotation:
+    """Return `mark` with each `Decimal` position as a float."""
+    if isinstance(mark, ResolvedRule):
+        return replace(mark, at=as_float(mark.at)) if isinstance(mark.at, Decimal) else mark
+    if isinstance(mark.start, Decimal) or isinstance(mark.end, Decimal):
+        return replace(mark, start=as_float(mark.start), end=as_float(mark.end))
+    return mark
+
+
 def _place_mark(mark: ResolvedAnnotation) -> ResolvedAnnotation:
     if mark.axis != "x":
         return mark
@@ -320,7 +329,7 @@ def place_x(
         value is neither a number nor a date.
     """
     # Each is read more than once, so an iterator is kept as a tuple.
-    annotations = tuple(annotations or ())
+    annotations = tuple(map(_float_mark, annotations or ()))
     x_domain = None if x_domain is None else as_float_range(x_domain)
     kinds: set[type] = set()
     for x in xs:
