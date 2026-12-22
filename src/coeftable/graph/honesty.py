@@ -46,7 +46,7 @@ _TRUSTED_CHANGES = 20
 _APART_LEVEL = 0.05
 _MAX_APART_SHARE = 0.25
 _MIN_USUAL_CHANGES = 3
-# Moves whose net is at most this share of their total size mostly undo each other.
+# Jumps whose net is at most this share of their total size mostly undo each other.
 # A metric that switches up, down and up again between two levels has a third. Just
 # over 2/5, so that rounding never decides for seven equal jumps up and three down.
 _MAX_CANCELLING_NET = 0.4001
@@ -223,8 +223,8 @@ def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
 
     Each is compared with the changes nearer to the median than itself, as a new
     observation would be, at a level shared between the changes it could have been.
-    None are returned when they mostly undo each other: switching back and forth is
-    how the series usually moves.
+    None are returned when they mostly undo each other, not counting one spike that
+    comes straight back: going back and forth is how the series usually moves.
     """
     count = len(changes)
     median = statistics.median(changes)
@@ -246,18 +246,21 @@ def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
             and not _is_effectively_constant((distances[index], distances[nearest[size - 1]]))
         ):
             apart = frozenset(nearest[size:])
-            # Neighbouring changes are one move, so a spike that comes straight back is
-            # almost none and does not hide a jump elsewhere.
-            moves: list[float] = []
+            # How much each run of neighbouring jumps undoes of itself.
+            runs: list[list[float]] = []
             for position in sorted(apart):
-                if position - 1 in apart:
-                    moves[-1] += changes[position]
-                else:
-                    moves.append(changes[position])
-            net, size_moved = abs(math.fsum(moves)), math.fsum(map(abs, moves))
+                if position - 1 not in apart:
+                    runs.append([])
+                runs[-1].append(changes[position])
+            undone = [math.fsum(map(abs, run)) - abs(math.fsum(run)) for run in runs]
+            # One spike that comes straight back is forgiven, so that it does not hide a
+            # jump elsewhere. More of them are how the series usually moves.
+            size_moved = math.fsum(abs(changes[index]) for index in apart) - max(undone)
+            net = abs(math.fsum(changes[index] for index in apart))
             # The tolerance ignores the rounding left by a spike that comes back exactly.
-            undone = net + _CONSTANT_CHANGE_ABS_TOL <= _MAX_CANCELLING_NET * size_moved
-            return frozenset() if undone else apart
+            if net + _CONSTANT_CHANGE_ABS_TOL <= _MAX_CANCELLING_NET * size_moved:
+                return frozenset()
+            return apart
         mean += gap / (size + 1)
         squares = grown
     return frozenset()
@@ -306,7 +309,8 @@ def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
     are not counted as usual movement, so they do not widen the band. Telling
     them apart takes at least 5 periods for a jump within one period, and about
     13 for a change that builds up over two or three. Jumps that mostly undo
-    each other do count: the series switches back and forth.
+    each other do count, because the series goes back and forth, unless they are
+    one spike that comes straight back.
 
     A change too large for a percentage is refused. When only the upper bound
     is too large, it is cut off at the largest float: callers read which side
