@@ -695,7 +695,7 @@ def _named(*names, y=Y):
         ),
         (
             lambda **axis: sparkline_multi(_named("B" * 80, "A&B"), **axis),
-            ["B" * 36 + "\u2026", "A&amp;B"],
+            ["B" * 29 + "\u2026", "A&amp;B"],
             ["#111111", "#222222"],
             2,
         ),

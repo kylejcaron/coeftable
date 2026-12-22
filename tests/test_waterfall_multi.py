@@ -13,6 +13,7 @@ import polars as pl
 import pyarrow as pa
 import pytest
 
+from coeftable._svg_layout import _text_width
 from coeftable.cards import Badge, Card, GroupedWaterfall
 from coeftable.cards.adornments import CaptionRow, InlineSvg
 from coeftable.cards.chrome import DEFAULT_CHROME
@@ -334,13 +335,18 @@ def test_marks_stand_out_from_any_bar_and_line(orientation):
         }
 
 
-def test_legend_shows_long_names_in_full():
+@pytest.mark.parametrize("change", [str, str.upper])
+def test_legend_shows_long_names_in_full(change):
     names = [
-        f"{season} campaign against the {season} before it" for season in ("Spring", "Autumn")
+        change(f"{season} campaign against the {season} before it")
+        for season in ("Spring", "Autumn")
     ]
     svg = waterfall_multi(dict(zip(names, GROUPS.values(), strict=True)), width=230)
     shown = " ".join(_texts(svg))
     assert all(name in shown for name in names)
+    lines = [text for text in _texts(svg) if any(text in name for name in names)]
+    # Each line starts 13 px in, after the swatch.
+    assert max(13 + _text_width(line, 11) for line in lines) <= 230
 
 
 @pytest.mark.parametrize("orientation", ["horizontal", "vertical"])

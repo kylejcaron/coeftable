@@ -12,7 +12,13 @@ from typing import Any, Literal, NamedTuple
 from narwhals.typing import IntoDataFrame
 
 from coeftable._long_frame import step_inputs
-from coeftable._svg_layout import _MIN_LABEL_GAP, _axis_projector, _clip_label, _text_width
+from coeftable._svg_layout import (
+    _MIN_LABEL_GAP,
+    _axis_projector,
+    _clip_label,
+    _room_needed,
+    _text_width,
+)
 from coeftable.errors import SpecError
 from coeftable.format import Format, Number, Percent, _formatted, _signed
 from coeftable.svg import (
@@ -64,6 +70,11 @@ _MIN_PLOT_SHARE = 0.25
 # Smallest row pitch and vertical value span an explicit `height` may leave.
 _MIN_ROW_PITCH = _LABEL_FONT + 2
 _MIN_PLOT_SPAN = 16
+# Gap between the values of neighbouring columns, and between axis labels and their axis.
+_VALUE_GAP = 4
+_TICK_GAP = 5
+# Least room between evenly spaced labels of a horizontal axis.
+_TICK_SPACING = 6
 # The approximate glyph width can land a hair under a length it measured exactly.
 _FIT_SLACK = 1e-6
 
@@ -361,6 +372,18 @@ def _base(layout: WaterfallLayout) -> float:
     return low if low > 0 else high
 
 
+def _value_need(texts: Sequence[str], font: float, spare: float) -> float:
+    """Return the room each of a row of equal columns needs for its value.
+
+    What wide characters add may use `spare` px of the gap between the columns, and the
+    room that a narrower neighbour leaves.
+    """
+    widths = [_text_width(text, font) for text in texts]
+    # Past the last column there is no neighbour, but the edge of the canvas is close.
+    pairs = [(a + b) / 2 for a, b in pairwise(widths)] + [widths[-1] - _VALUE_GAP]
+    return max(max(map(len, texts)) * _text_width("x", font), max(pairs) - spare)
+
+
 def _labels(layout: WaterfallLayout, fmt: Format, room: float) -> list[str]:
     """Bar labels; a fold shows its gross split when that fits `room`."""
     labels = []
@@ -398,7 +421,7 @@ def _side_columns(
     the room they are given, `padding` is the plot's own, and `font` sizes the values.
     """
     spare = width * (1 - _MIN_PLOT_SHARE) - padding
-    needed = max(_text_width(text, font) for text in values(0.0)) + _COLUMN_GAP
+    needed = max(_room_needed(text, font, _COLUMN_GAP) for text in values(0.0)) + _COLUMN_GAP
     # Labels keep at least one glyph and its gap, so a clipped label never overruns the bars.
     label_minimum = _text_width("x", _LABEL_FONT) + _COLUMN_GAP
     if needed + label_minimum > spare + _FIT_SLACK:
@@ -409,6 +432,7 @@ def _side_columns(
     marker_room = min(max(needed, width / 4), spare - label_minimum) - _COLUMN_GAP
     texts = values(marker_room)
     value_width = max(_text_width(text, font) for text in texts) + _COLUMN_GAP
+    value_width = min(value_width, spare - label_minimum)
     label_room = min(width / 2, spare - value_width)
     names = labels(label_room - _COLUMN_GAP)
     widest = max(_text_width(name, _LABEL_FONT) for name in names)
@@ -436,7 +460,7 @@ def _bottom_axis(
     ]
 
     def box(value: float, text: str) -> tuple[float, float]:
-        x, size = project(value), _text_width(text, _TICK_FONT)
+        x, size = project(value), _room_needed(text, _TICK_FONT, _MIN_LABEL_GAP / 2)
         anchor = _tick_anchor(x, text, width, _TICK_FONT)
         start = {"start": x, "middle": x - size / 2, "end": x - size}[anchor]
         return start, start + size
@@ -445,7 +469,10 @@ def _bottom_axis(
         domain,
         right - left,
         fmt,
-        lambda texts: max(_text_width(text, _TICK_FONT) for text in texts) + 6,
+        lambda texts: (
+            max(_room_needed(text, _TICK_FONT, _TICK_SPACING / 2) for text in texts)
+            + _TICK_SPACING
+        ),
         box,
     )
     for tick, text in ticks:
@@ -475,7 +502,7 @@ def _gutter_ticks(
     tick_room = width / 4 - _COLUMN_GAP
 
     def whole(text: str) -> bool:
-        size = _text_width(text, _TICK_FONT)
+        size = _room_needed(text, _TICK_FONT, _COLUMN_GAP - _TICK_GAP)
         return size <= tick_room + _FIT_SLACK and fits(size + _COLUMN_GAP)
 
     ticks = _ticks(
@@ -488,7 +515,8 @@ def _gutter_ticks(
     )
 
     def widest(kept: list[tuple[float, str]]) -> float:
-        return max((_text_width(text, _TICK_FONT) for _, text in kept), default=0.0)
+        sizes = [_room_needed(text, _TICK_FONT, _COLUMN_GAP - _TICK_GAP) for _, text in kept]
+        return max(sizes, default=0.0)
 
     every = 1
     while widest(ticks[::every]) > tick_room + _FIT_SLACK:
@@ -516,7 +544,7 @@ def _left_axis(
     for tick, text in ticks:
         y = project(tick)
         parts.append(_line(x - 3, y, x, y, theme.axis, 0.75))
-        parts.append(_text(x - 5, y + 3, text, theme.muted, anchor="end", size=_TICK_FONT))
+        parts.append(_text(x - _TICK_GAP, y + 3, text, theme.muted, anchor="end", size=_TICK_FONT))
     return parts
 
 
@@ -686,20 +714,19 @@ def _vertical(
     domain = layout.domain
     low, high = domain
     project = _axis_projector(domain, bottom, top)
-    needed = max(
-        _text_width(_value_text(bar, fmt, level=level, room=0.0), _LABEL_FONT) for bar in bars
-    )
+    values = [_value_text(bar, fmt, level=level, room=0.0) for bar in bars]
+    needed = _value_need(values, _LABEL_FONT, _VALUE_GAP)
     ticks, gutter = _gutter_ticks(
         domain,
         bottom,
         top,
         fmt=fmt,
         width=width,
-        fits=lambda gutter: needed <= (width - gutter - 2) / count - 4 + _FIT_SLACK,
+        fits=lambda gutter: needed <= (width - gutter - 2) / count - _VALUE_GAP + _FIT_SLACK,
     )
     column = (width - gutter - 2) / count
     # Whole values must fit their columns; narrow containers take the horizontal layout.
-    value_room = column - 4
+    value_room = column - _VALUE_GAP
     if needed > value_room + _FIT_SLACK:
         raise SpecError(
             f"width ({width}) is too narrow for whole values ({needed:.0f} px) in {count} "

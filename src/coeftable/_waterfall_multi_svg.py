@@ -16,7 +16,13 @@ from narwhals.typing import IntoDataFrame
 from coeftable._columns import _period_texts
 from coeftable._long_frame import grouped_step_inputs
 from coeftable._ranges import series_color
-from coeftable._svg_layout import _LEGEND_GAP, _axis_projector, _legend_places, _text_width
+from coeftable._svg_layout import (
+    _LEGEND_GAP,
+    _axis_projector,
+    _clip_label,
+    _legend_places,
+    _text_width,
+)
 from coeftable._waterfall_svg import (
     _AXIS_HEIGHT,
     _BAR_THICKNESS,
@@ -54,6 +60,7 @@ from coeftable._waterfall_svg import (
     _text,
     _tooltip_points,
     _undecided,
+    _value_need,
     _value_text,
     _whisker,
 )
@@ -149,11 +156,19 @@ class _Legend(NamedTuple):
     beside: bool
 
 
+def _legend_lines(name: str, room: float) -> list[str]:
+    """Break `name` into lines that fit `room`, or keep it whole when it fits."""
+    lines, budget = [name], int(room / _text_width("x", _LABEL_FONT))
+    while budget > 0 and any(_clip_label(line, room, _LABEL_FONT) != line for line in lines):
+        # A line of wide letters holds fewer than `budget` of them.
+        lines, budget = textwrap.wrap(name, budget), budget - 1
+    return lines
+
+
 def _legend_rows(names: Sequence[str], width: int, left: float) -> _Legend:
     """Place every name in full, on more rows as needed; `left` is the plot's left edge."""
     sizes = [_LEGEND_TEXT + _text_width(name, _LABEL_FONT) for name in names]
-    budget = max(int((width - _LEGEND_TEXT) / _text_width("x", _LABEL_FONT)), 1)
-    texts = [[name] if len(name) <= budget else textwrap.wrap(name, budget) for name in names]
+    texts = [_legend_lines(name, width - _LEGEND_TEXT) for name in names]
     entries = [(size, len(lines)) for size, lines in zip(sizes, texts, strict=True)]
     places = _legend_places(entries, left=0.0, right=width)
     chips = [(row, x, lines) for (row, x), lines in zip(places, texts, strict=True)]
@@ -382,9 +397,8 @@ def _grouped_columns(
             f"height ({height}) leaves {max(bottom - top, 0):.0f} px for the value axis; "
             f"at least {_MIN_PLOT_SPAN} are needed"
         )
-    needed = max(
-        _text_width(_value_text(bar, fmt, level=False, room=0.0), _COLUMN_FONT) for bar in bars
-    )
+    values = [_value_text(bar, fmt, level=False, room=0.0) for bar in bars]
+    needed = _value_need(values, _COLUMN_FONT, _BAR_GAP / 2)
 
     def slot_width(gutter: float) -> float:
         return (width - gutter - 2) / count * _COLUMN_SHARE / groups

@@ -6,12 +6,36 @@ It imports nothing from the package, so any plot module can use it.
 from __future__ import annotations
 
 import math
+import unicodedata
 from collections.abc import Callable, Iterable
 
 # Mean glyph width as a fraction of font size, for the sans-serif stack these
 # SVGs render in. Approximate by design: it only needs to be good enough to
 # decide whether a label would overrun a boundary, never to lay text out.
 _CHAR_WIDTH_RATIO = 0.6
+
+# Glyph widths as a fraction of font size, for the characters that differ from the mean:
+# about the widest that the macOS system font, Arial and Helvetica draw at 9 to 12px,
+# with the wide ones as in bold text.
+_GLYPH_WIDTHS = {
+    char: width
+    for chars, width in (
+        ("\u2030", 1.4),
+        ("%@W", 1.04),
+        ("Mm", 0.95),
+        ("DGHNOQUw", 0.82),
+        ("ABCEKPRSTVXYZ&", 0.75),
+        ("$\u00a3\u20ac\u00a5\u20b9\u20a9\u20bd", 0.72),
+        ("023456789", 0.63),
+        ("acekosvxyz", 0.55),
+        ('1-*"', 0.5),
+        ("frt()[]{}", 0.4),
+        ("Iijl .,:;!'|/\\\u00b7", 0.3),
+    )
+    for char in chars
+}
+# From this width on, a character is clearly wider than the mean.
+_WIDE = 0.7
 
 # Minimum horizontal gap (px) between adjacent labels of an axis. Non-zero to absorb
 # `_CHAR_WIDTH_RATIO`'s approximation error, not because 0px would look fine.
@@ -21,24 +45,59 @@ _MIN_LABEL_GAP = 2.0
 _LEGEND_GAP = 14.0
 
 
+def _glyph_width(char: str) -> float:
+    """Return the width of `char` as a fraction of font size."""
+    width = _GLYPH_WIDTHS.get(char)
+    if width is not None:
+        return width
+    if unicodedata.east_asian_width(char) in "WF":
+        return 1.45 if unicodedata.category(char) == "So" else 1.2  # an emoji, or a letter
+    return 0.8 if char.isupper() else _CHAR_WIDTH_RATIO
+
+
+def _letter_count(text: str) -> float:
+    """Return how many letters of mean width take the room of `text`.
+
+    That is its length, unless it has a wide character, such as % or M, that its narrow
+    ones do not make up for.
+    """
+    widths = [_glyph_width(char) for char in text]
+    if max(widths, default=0.0) < _WIDE:
+        return len(text)
+    # Rounded, so that a tie with the length is one.
+    return max(len(text), round(sum(widths) / _CHAR_WIDTH_RATIO, 3))
+
+
 def _text_width(text: str, font_size: float) -> float:
     """Return the estimated width of `text` in px."""
-    return len(text) * font_size * _CHAR_WIDTH_RATIO
+    return _letter_count(text) * font_size * _CHAR_WIDTH_RATIO
 
 
-def _clip_label(text: str, max_width: float, font_size: float) -> str:
-    """Truncate `text` with an ellipsis so it fits `max_width` px.
+def _room_needed(text: str, font_size: float, spare: float) -> float:
+    """Return the room `text` must have when a gap of `spare` px beside it may be used too.
 
-    Approximates each character as `_CHAR_WIDTH_RATIO * font_size` px wide --
-    accurate enough to stop an overlong endpoint label from overrunning its
-    reserved strip. The strip itself never widens to fit the label.
+    Only what its wide characters add may use the gap, so that they do not crowd out a
+    label, or refuse a whole chart, whose text still fits. Between two labels that both use
+    the gap, `spare` is half of it.
     """
-    budget = max(int(max_width / (font_size * _CHAR_WIDTH_RATIO)), 1)
-    if len(text) <= budget:
+    plain = len(text) * font_size * _CHAR_WIDTH_RATIO
+    return max(plain, _text_width(text, font_size) - spare)
+
+
+def _clip_label(text: str, max_width: float, font_size: float, *, spare: float = 0.0) -> str:
+    """Truncate `text` with an ellipsis so that its estimated width fits `max_width` px.
+
+    At least one character is kept. The room itself never widens to fit the label. A whole
+    label may use a gap of `spare` px beside the room, as in `_room_needed`.
+    """
+    letter = font_size * _CHAR_WIDTH_RATIO
+    room = max(max_width / letter, 1.0)
+    if len(text) <= room and _letter_count(text) <= room + spare / letter:
         return text
-    if budget == 1:
-        return text[0]
-    return text[: budget - 1] + "\u2026"
+    kept = text[: int(room) - 1]
+    while kept and _letter_count(kept + "\u2026") > room:
+        kept = kept[:-1]
+    return kept + "\u2026" if kept else text[0]
 
 
 def _projector(

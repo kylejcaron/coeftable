@@ -3,7 +3,7 @@ from html.parser import HTMLParser
 
 import pytest
 
-from coeftable import Tooltip, TooltipValues, interactive_html
+from coeftable import Number, Tooltip, TooltipValues, interactive_html
 from coeftable.errors import SpecError
 from coeftable.plots import (
     Step,
@@ -675,3 +675,46 @@ def test_grouped_waterfall_step_lists_every_group(page, orientation):
     text = _text(page)
     assert text.startswith("Returns\n")
     assert "Q1 to Q2\nValue: -1.60" in text and "Q2 to Q3\nValue: +0.70" in text
+
+
+@pytest.mark.integration
+def test_text_with_wide_characters_stays_inside_its_plot(page):
+    steps = {"NORTHERN WAREHOUSE": 80, "10% OFF @ MMA": -60}
+    wide = {f"{name} MMXXVI": [Step(*step) for step in steps.items()] for name in ("WOMEN", "MEN")}
+    plots = [
+        sparkline_bar([0, 1, 2], [0, 50, 100], fmt=fmt, show_y_axis=True, show_axis=True)
+        for fmt in (
+            Number(decimals=0, suffix="%"),
+            Number(decimals=0, prefix="$", suffix="M"),
+            lambda value: f"${8 * value:.0f}",
+            lambda value: f"{value:.0f} WAU",
+            lambda value: f"{value:,.0f}\u5186",
+        )
+    ]
+    plots.append(
+        sparkline_multi(
+            [
+                Trace([0, 1], [1, 2], [None] * 2, [None] * 2, "#123456", False, name)
+                for name in (
+                    "NORTHERN WAREHOUSE",
+                    "WOMENSWEAR",
+                    "\u7d50\u5e33\u9801\u9762",
+                    "M" * 40,
+                )
+            ],
+            show_axis=True,
+        )
+    )
+    for orientation in ("horizontal", "vertical"):
+        fmt = Number(decimals=0, suffix="%")
+        plots.append(waterfall(wide["MEN MMXXVI"], orientation=orientation, fmt=fmt, width=260))
+        plots.append(waterfall_multi(wide, orientation=orientation, fmt=fmt, width=330))
+    font = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
+    page.set_content(f'<div style="font-family:{font}">{"".join(plots)}</div>')
+    cut = page.locator("svg").evaluate_all(
+        """plots => plots.flatMap(svg => [...svg.querySelectorAll('text')].filter(text => {
+            const box = text.getBBox(), canvas = svg.viewBox.baseVal;
+            return box.x < 0 || box.x + box.width > canvas.width;
+        }).map(text => text.textContent))"""
+    )
+    assert cut == []

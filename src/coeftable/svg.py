@@ -5,7 +5,6 @@ from __future__ import annotations
 import html
 import json
 import math
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -28,11 +27,11 @@ from coeftable._points import (
 )
 from coeftable._ranges import series_color
 from coeftable._svg_layout import (
-    _CHAR_WIDTH_RATIO,
     _MIN_LABEL_GAP,
     _clip_label,
     _legend_places,
     _projector,
+    _room_needed,
     _text_width,
 )
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
@@ -507,7 +506,7 @@ def _label_boxes_at(xs: list[float], texts: list[str], width: int) -> list[tuple
     """
     boxes: list[tuple[float, float]] = []
     for x, text in zip(xs, texts, strict=True):
-        label_width = _text_width(text, 9.0)
+        label_width = _room_needed(text, 9.0, _MIN_LABEL_GAP / 2)
         anchor = _tick_anchor(x, text, width)
         if anchor == "start":
             left = x
@@ -1886,7 +1885,8 @@ def _draw_sparkline(
         if line_runs and show_endpoint:
             _, ey = line_runs[-1][-1]
             ey_px = project_y(_clamp(ey, low, high))
-            label = _clip_label(fmt(ey), max(endpoint_width - 4, 4), 9.0)
+            # 4px of the reserve keep the label clear of the plot.
+            label = _clip_label(fmt(ey), max(endpoint_width - 4, 4), 9.0, spare=4)
             parts.append(
                 f'<text x="{right_edge}" y="{ey_px + 3:.2f}" fill="{_attr(trace.color)}" '
                 f'font-size="9" text-anchor="end">{_esc(label)}</text>'
@@ -2479,28 +2479,9 @@ _LEGEND_SWATCH_GAP = 4.0
 _LEGEND_MAX_LABEL_WIDTH = 60.0
 
 
-def _letter_count(text: str) -> int:
-    """Return the length of `text`, counting each wide character, such as 測 or 🚀, as two."""
-    return len(text) + sum(unicodedata.east_asian_width(char) in "WF" for char in text)
-
-
-def _clip_name(text: str, max_width: float) -> str:
-    """Shorten a legend name as `_clip_label` does, allowing for wide characters."""
-    budget = max(int(max_width / (9.0 * _CHAR_WIDTH_RATIO)), 1)
-    if _letter_count(text) <= budget:
-        return text
-    if budget == 1:
-        return text[0]
-    # Without wide characters the first cut already fits.
-    text = text[: budget - 1]
-    while _letter_count(text) > budget - 1:
-        text = text[:-1]
-    return text + "\u2026"
-
-
 def _legend_chip_width(text: str) -> float:
     """Return the estimated width of a swatch and its name."""
-    return _LEGEND_SWATCH + _LEGEND_SWATCH_GAP + _letter_count(text) * 9.0 * _CHAR_WIDTH_RATIO
+    return _LEGEND_SWATCH + _LEGEND_SWATCH_GAP + _text_width(text, 9.0)
 
 
 def _render_legend(
@@ -2526,10 +2507,10 @@ def _render_legend(
         return _legend_places(chips, left=inset, right=right)
 
     room = right - inset - _legend_chip_width("")
-    texts = [label if fits(label, inset) else _clip_name(label, room) for label in labels]
+    texts = [label if fits(label, inset) else _clip_label(label, room, 9.0) for label in labels]
     places = place(texts)
     if not wrap and (texts != labels or places[-1][0] > 0):
-        texts = [_clip_name(label, _LEGEND_MAX_LABEL_WIDTH) for label in labels]
+        texts = [_clip_label(label, _LEGEND_MAX_LABEL_WIDTH, 9.0) for label in labels]
         places = place(texts)
 
     parts: list[str] = []

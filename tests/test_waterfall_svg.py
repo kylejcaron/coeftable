@@ -222,6 +222,15 @@ def test_vertical_refuses_values_wider_than_columns():
     assert {"+$84,250", "-$31,480", "$1,252,770", "+$3,819", "$1,278,900"} <= set(texts)
 
 
+def test_vertical_percent_values_may_use_the_gap_between_columns():
+    # "+188%" is up to 38 px wide, more than the 34 px that a column leaves beside its gap,
+    # but its neighbour is narrower.
+    steps = [Step("Traffic", 80), Step("Price", 60), Step("Returns", -40), Step("Mix", 88)]
+    fmt = Number(decimals=0, suffix="%")
+    texts = _texts(_root(waterfall(steps, fmt=fmt, orientation="vertical", width=221)))
+    assert {"+80%", "+60%", "-40%", "+88%", "+188%"} <= set(texts)
+
+
 def test_vertical_tick_labels_stay_whole():
     def draw(level: float, width: int) -> str:
         start = Level("Q1 revenue", level, "Q2 revenue")
