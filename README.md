@@ -1439,7 +1439,7 @@ metrics are ignored. The period column decides the order:
 | Numbers | Ascending |
 | Ordered categories (polars `Enum`, pandas ordered `Categorical`) | Category order |
 | Year-first text, such as `2026-Q1`, `2026/03` or `20260301`: a 19xx or 20xx year followed only by digits, `Q` or `W`, and the separators `-` `/` `:` `.` `T` or space, all in one format and length. A final `Z` is allowed | By time |
-| Other text, such as month names (also `2026-Jan`), half-years (`2026-H1`), times with a UTC offset (`+00:00`) and day-first dates (`20012026`) | Row order |
+| Other text, such as month names (also `2026-Jan`), half-years (`2026-H1`), times with a UTC offset (`+00:00`), day-first dates (`20012026`) and date ranges written with spaces | Row order |
 
 **Convert other text to a date or timestamp**, use an ordered category, or sort
 the rows by time before you pass them. Text in the wrong order can draw the bridge backwards, showing
@@ -1451,7 +1451,7 @@ names alphabetically, putting `Feb` before `Jan`.
 Dates have a hole when their longest gap is more than 1.5 times the shortest.
 Daily data without weekends, including pandas business-day periods
 (`freq="B"`), therefore needs a text or number period column, which treats the
-days as consecutive: `df["day"].astype(str)` in pandas, or
+days as consecutive: `df["day"].dt.strftime("%Y-%m-%d")` in pandas, or
 `pl.col("day").dt.to_string("%Y-%m-%d")` in polars. No other kind of column can
 reveal a period that is missing for every metric.
 
