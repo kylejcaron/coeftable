@@ -1163,7 +1163,7 @@ def test_waterfall_region_matches_emitter(keywords: dict[str, Any]):
             "tooltip_values": [ct.TooltipValues("n", [1, 2, 3, 4])],
         }
     steps = [Step(label, value, interval=interval) for label, value, interval in _WATERFALL_STEPS]
-    (inline,) = Waterfall(steps=steps, **keywords).resolve(
+    (inline,) = Waterfall(data=steps, **keywords).resolve(
         width=520, theme=DEFAULT, chrome=DEFAULT_CHROME
     )
     expected = waterfall(steps, **keywords, width=520, theme=DEFAULT)
@@ -1176,7 +1176,7 @@ def test_waterfall_region_in_default_card():
     from coeftable.plots import Step
 
     steps = [Step("Traffic", 5.2), Step("Conversion rate", 4.1), Step("Avg order value", -1.6)]
-    region = Waterfall(steps=steps)
+    region = Waterfall(data=steps)
     card = Card("Revenue", content=[region])
     assert card.measure().expanded_height > 0
     usable = card.width - 2 * (card.chrome.padding + card.chrome.border_width)
@@ -1187,12 +1187,12 @@ def test_waterfall_region_in_default_card():
     assert "Conversion rate" in card.as_raw_html()
 
     with pytest.raises(SpecError):
-        Waterfall(steps=[])
+        Waterfall(data=[])
     with pytest.raises(SpecError):
-        Waterfall(steps=steps, max_steps=0)
+        Waterfall(data=steps, max_steps=0)
     with pytest.raises(SpecError):
-        Waterfall(steps=steps, orientation=_unchecked("diagonal"))
+        Waterfall(data=steps, orientation=_unchecked("diagonal"))
     with pytest.raises(SpecError):
-        Waterfall(steps=steps, height=0)
+        Waterfall(data=steps, height=0)
     with pytest.raises(SpecError, match="observed_total"):
-        Waterfall(steps=steps, observed_total=_unchecked([8.4]))
+        Waterfall(data=steps, observed_total=_unchecked([8.4]))

@@ -631,7 +631,7 @@ steps = [
 ]
 pp = ct.Number(decimals=1, suffix=" pp")
 svg = waterfall(steps, fmt=pp)
-card = Card("Revenue", content=[Waterfall(steps=steps)])
+card = Card("Revenue", content=[Waterfall(steps)])
 html = card.as_raw_html()
 ```
 
@@ -937,7 +937,7 @@ from coeftable.plots import Step
 
 card = Card("Revenue", content=[
     Waterfall(
-        steps=[Step("Traffic", 5.2), Step("Conversion rate", 4.1), Step("Avg order value", -1.6)],
+        data=[Step("Traffic", 5.2), Step("Conversion rate", 4.1), Step("Avg order value", -1.6)],
         fmt=ct.Number(decimals=1, suffix=" pp"),
         tooltip=ct.Tooltip(value_label="Contribution"),
         tooltip_values=[

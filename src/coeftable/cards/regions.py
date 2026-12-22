@@ -777,7 +777,7 @@ class Waterfall(Region):
     `Step` and requires ``tooltip``.
     """
 
-    steps: Sequence[Step | Subtotal]
+    data: Sequence[Step | Subtotal]
     observed_total: float | None = None
     residual_label: str = "Unexplained"
     total_interval: tuple[float, float] | None = None
@@ -798,9 +798,9 @@ class Waterfall(Region):
 
     def __post_init__(self) -> None:
         """Snapshot the entries and lay them out, so invalid input fails here."""
-        _set(self, "steps", _canonical(self.steps, name="Waterfall.steps"))
+        _set(self, "data", _canonical(self.data, name="Waterfall.data"))
         layout = _emitter_layout(
-            self.steps,
+            self.data,
             observed_total=self.observed_total,
             residual_label=self.residual_label,
             total_interval=self.total_interval,
@@ -819,7 +819,7 @@ class Waterfall(Region):
         _set(self, "_layout", layout)
         extras = _canonical(self.tooltip_values, name="Waterfall.tooltip_values")
         _set(self, "tooltip_values", extras)
-        steps = sum(isinstance(entry, Step) for entry in self.steps)
+        steps = sum(isinstance(entry, Step) for entry in self.data)
         _validate_plot_tooltip(self.tooltip, self.tooltip_values, size=steps)
         for name in ("total_interval", "domain"):
             value = getattr(self, name)

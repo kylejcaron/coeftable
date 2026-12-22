@@ -417,6 +417,6 @@ def test_tooltip_values_without_tooltip_raises():
     with pytest.raises(SpecError, match="tooltip"):
         waterfall(USER_PATH, tooltip_values=extras)
     with pytest.raises(SpecError, match="Tooltip"):
-        Waterfall(steps=USER_PATH, tooltip_values=extras)
+        Waterfall(data=USER_PATH, tooltip_values=extras)
     with pytest.raises(SpecError, match="expected 3"):
         waterfall(USER_PATH, tooltip=Tooltip(), tooltip_values=[TooltipValues("n", [1, 2])])

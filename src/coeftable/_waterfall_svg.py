@@ -833,7 +833,7 @@ def _check_frame(orientation: object, height: object) -> None:
 
 
 def _emitter_layout(
-    steps: Sequence[Step | Subtotal],
+    data: Sequence[Step | Subtotal],
     *,
     observed_total: float | None,
     residual_label: str,
@@ -858,10 +858,10 @@ def _emitter_layout(
         raise SpecError("observed_total must be a finite number")
     if not callable(fmt):
         raise SpecError(f"fmt must be callable, got {type(fmt).__name__}")
-    if isinstance(steps, (str, bytes)) or not isinstance(steps, Iterable):
-        raise SpecError("steps must be a sequence of Step or Subtotal entries")
+    if isinstance(data, (str, bytes)) or not isinstance(data, Iterable):
+        raise SpecError("data must be a sequence of Step or Subtotal entries")
     return layout_waterfall(
-        tuple(steps),
+        tuple(data),
         fmt=fmt,
         observed_total=observed_total,
         residual_label=residual_label,
@@ -878,7 +878,7 @@ def _emitter_layout(
 
 
 def waterfall(
-    steps: Sequence[Step | Subtotal],
+    data: Sequence[Step | Subtotal],
     *,
     observed_total: float | None = None,
     residual_label: str = "Unexplained",
@@ -903,7 +903,7 @@ def waterfall(
 
     Parameters
     ----------
-    steps
+    data
         `Step` entries in order, with optional `Subtotal` bars between them.
     observed_total
         The measured total change, as a single number; per-draw observed totals are not
@@ -961,7 +961,7 @@ def waterfall(
         On invalid entries or options.
     """
     layout = _emitter_layout(
-        steps,
+        data,
         observed_total=observed_total,
         residual_label=residual_label,
         total_interval=total_interval,
