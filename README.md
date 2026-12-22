@@ -615,46 +615,60 @@ A waterfall shows how separate changes add up to a total: each step is a bar
 that starts where the previous one ended, and the last bar is the total.
 `coeftable.plots.waterfall` returns an `<svg>` string; the card region
 `coeftable.cards.Waterfall` takes the same keywords except `theme` and
-`width`, which the card supplies, and renders the same plot. The entries
-`Step`, `Subtotal` and `Level` are exported from `coeftable.plots`, not from
-the top-level `coeftable` namespace.
+`width`, which the card supplies, and renders the same plot. Pass a long
+pandas, polars or pyarrow dataframe and name its columns:
 
 ```python
 import coeftable as ct
+import polars as pl
 from coeftable.cards import Card, Waterfall
-from coeftable.plots import Step, waterfall
+from coeftable.plots import waterfall
 
-steps = [
-    Step("Traffic", 5.2),
-    Step("Conversion rate", 4.1),
-    Step("Avg order value", -1.6),
-]
+# One row per step.
+drivers = pl.DataFrame({
+    "driver": ["Traffic", "Conversion rate", "Avg order value"],
+    "contribution": [5.2, 4.1, -1.6],
+    "lo": [2.1, 0.8, -3.6],
+    "hi": [8.0, 7.5, 0.5],
+})
 pp = ct.Number(decimals=1, suffix=" pp")
-svg = waterfall(steps, fmt=pp)
-card = Card("Revenue", content=[Waterfall(steps)])
+svg = waterfall(drivers, label="driver", value="contribution", interval=("lo", "hi"), fmt=pp)
+card = Card("Revenue", content=[
+    Waterfall(drivers, label="driver", value="contribution", interval=("lo", "hi"), fmt=pp),
+])
 html = card.as_raw_html()
 ```
+
+| Keyword | Names the column of |
+|---|---|
+| `label` | Step names; always required |
+| `value` | Changes, one row per step |
+| `interval` | Lower and upper bounds, as a pair, with `value`; optional. A step with both bounds missing gets no whisker |
+| `samples` | Draws, one row per step and draw, instead of `value` |
+| `draw` | Draw ids, required with `samples`; a tuple such as `("chain", "draw")` if it takes several columns |
+
+Steps are drawn in the order their labels first appear, so sort the rows
+first or pass `order="magnitude"`. A polars `group_by` returns rows in no
+fixed order unless you add `maintain_order=True`. After a pandas
+`groupby(...).agg(...)`, call `.reset_index()` to turn the group labels back
+into columns.
+
+For a hand-written chart, pass a list instead, such as
+`waterfall([Step("Traffic", 5.2), Step("Conversion rate", 4.1)])`. Import
+`Step`, `Subtotal` and `Level` from `coeftable.plots`; they are not in the
+top-level `coeftable` namespace.
 
 Each change is entered once; the total is their sum, so the bars always chain
 to it. Step values carry an explicit sign. Colours follow the sign and
 `direction=` (`"higher_is_better"` by default, `"lower_is_better"` or
-`"neutral"`): they show which way a step moved, not whether it is
-significant. `Step(..., role="neutral")` overrides one bar.
+`"neutral"`): without an interval or draws, they show which way a step moved,
+not whether it is significant. In a list, `Step(..., role="neutral")`
+overrides one bar.
 
-To build steps from a dataframe, use a list comprehension. Iterating the two
-columns works the same for polars and pandas:
-
-```python
-import polars as pl
-
-from coeftable.plots import Step
-
-drivers = pl.DataFrame({
-    "driver": ["Traffic", "Conversion rate", "Avg order value"],
-    "contribution": [5.2, 4.1, -1.6],
-})
-steps = [Step(label, value) for label, value in zip(drivers["driver"], drivers["contribution"])]
-```
+A `Waterfall` region reads its dataframe once, when you create it. To copy it
+onto another one with `dataclasses.replace(region, data=other, ...)`, name the
+columns and any `subtotals` again. If its tooltip has fields, also pass
+`tooltip` and `tooltip_values` again (`tooltip_values=()` if you had none).
 
 **Pass unrounded steps and let `fmt` round.** `observed_total=` names the
 measured total; when the steps do not add up to it, a residual step
@@ -696,6 +710,7 @@ Here the steps add up to $75,081 against a measured $78,900, so an
 "Unexplained" step of +$3,819 sits before the "Q2 revenue" bar.
 
 A `Subtotal` draws a bar from the base to the running total at its position.
+With a dataframe, name the step it follows: `subtotals={"Net customers": "Churn"}`.
 `order="magnitude"` sorts steps by descending absolute value.
 `max_steps=k` keeps the `k` largest steps and folds the rest into one
 "N others" bar after them; nothing folds unless at least two steps would.
@@ -713,8 +728,8 @@ estimates it:
 | You pass | Steps | Residual, fold, subtotal | Total (or end bar) |
 |---|---|---|---|
 | Values only | No whiskers | No whiskers | No whisker |
-| `Step(..., interval=(lo, hi))`; optional `total_interval=` | Whiskers as given, asymmetric allowed | No whiskers | Only from `total_interval` |
-| `Step(..., samples=draws)` | Bar = mean of the draws; whisker = `ci` quantile range | Per-draw sums, then quantiles | Per-draw totals, then quantiles |
+| `interval=` columns or `Step(..., interval=(lo, hi))`; optional `total_interval=` | Whiskers as given, asymmetric allowed | No whiskers | Only from `total_interval` |
+| `samples=` column or `Step(..., samples=draws)` | Bar = mean of the draws; whisker = `ci` quantile range | Per-draw sums, then quantiles | Per-draw totals, then quantiles |
 
 Intervals and samples do not mix in one chart, and `total_interval` belongs
 to the interval path. A step with an interval or draws is coloured by whether
@@ -726,29 +741,34 @@ coeftable cannot know.
 
 ```python
 import coeftable as ct
-from coeftable.plots import Step, waterfall
+import polars as pl
+from coeftable.plots import waterfall
 
-# Position i in every list comes from posterior draw i.
-draws = {
-    "Traffic": [4.8, 5.5, 5.1, 6.0, 4.6, 5.3, 5.0, 5.7],
-    "Conversion rate": [4.4, 3.6, 4.0, 4.9, 3.5, 4.2, 3.9, 4.3],
-    "Avg order value": [-1.9, -1.2, -1.7, -1.4, -1.8, -1.0, -2.1, -1.6],
-}
+# One row per step and draw.
+draws = pl.DataFrame({
+    "driver": ["Traffic"] * 4 + ["Conversion rate"] * 4 + ["Avg order value"] * 4,
+    "draw": [0, 1, 2, 3] * 3,
+    "contribution": [4.8, 5.5, 5.1, 6.0, 4.4, 3.6, 4.0, 4.9, -1.9, -1.2, -1.7, -1.4],
+})
 svg = waterfall(
-    [Step(label, samples=values) for label, values in draws.items()],
+    draws,
+    label="driver",
+    samples="contribution",
+    draw="draw",
     ci=0.8,
     fmt=ct.Number(decimals=1, suffix=" pp"),
 )
 ```
 
-**Draws must be joint.** Draw *i* of every step must come from the same
-posterior draw or bootstrap replicate. coeftable checks that every step has
-the same number of finite draws; it cannot check that they are joint, and
-independently sampled draws give a plausible-looking but wrong total
-interval. The total's interval comes from per-draw totals rather than from
-combining step intervals, because steps are usually correlated. Bars are
-means rather than medians because medians do not add up, so median bars
-would not chain to the total.
+**Draws must be joint.** A draw must come from the same posterior draw or
+bootstrap replicate in every step. With a dataframe, coeftable matches rows
+by draw id and refuses a missing or repeated id; with lists it can check only
+that every step has the same number of draws. Neither shows that equal ids or
+positions mean the same joint draw, and independently sampled draws give a
+plausible-looking but wrong total interval. The total's interval comes from
+per-draw totals rather than from combining step intervals, because steps are
+usually correlated. Bars are means rather than medians because medians do not
+add up, so median bars would not chain to the total.
 
 **Narrower scope.** There is no `CoefTable` waterfall column: each bar starts
 where the previous one ended, so a waterfall's rows depend on each other,
@@ -762,20 +782,30 @@ built in. Tooltips are covered under [Inspect plot values](#inspect-plot-values)
 `coeftable.graph.DriverWaterfall` draws one breakout of a
 [driver tree](#driver-tree-reports-experimental) as a waterfall card. It takes
 `DriverTree`'s `series`, `titles`, `fmt` and `x`, plus one parent and one
-`Breakout`, and bridges the first observation to the last, so two
-observations are enough (slice the series to bridge another pair):
+`Breakout`, and bridges the first period to the last, so two periods are
+enough (filter the rows to bridge another pair):
 
 ```python
 import coeftable as ct
+import polars as pl
 from coeftable.graph import DriverWaterfall
 from coeftable.graph.breakout import Breakout
 
-series = {
-    "revenue": (120_000.0, 127_348.0),
-    "sessions": (50_000.0, 52_000.0),
-    "conversion": (0.030, 0.031),
-    "aov": (80.0, 79.0),
-}
+# One row per period and metric.
+levels = pl.DataFrame(
+    [
+        ("2026-Q1", "revenue", 120_000.0),
+        ("2026-Q1", "sessions", 50_000.0),
+        ("2026-Q1", "conversion", 0.030),
+        ("2026-Q1", "aov", 80.0),
+        ("2026-Q2", "revenue", 127_348.0),
+        ("2026-Q2", "sessions", 52_000.0),
+        ("2026-Q2", "conversion", 0.031),
+        ("2026-Q2", "aov", 79.0),
+    ],
+    schema=["quarter", "metric", "level"],
+    orient="row",
+)
 titles = {
     "revenue": "Revenue",
     "sessions": "Sessions",
@@ -785,23 +815,28 @@ titles = {
 funnel = Breakout(key="funnel", label="by funnel", children=("sessions", "conversion", "aov"))
 
 card = DriverWaterfall(
-    series,
+    levels,
     titles,
     "revenue",
     funnel,
     ct.Number(decimals=1, suffix=" pp"),
-    x=[0, 1],
-    period_label=lambda i: f"Q{int(i) + 1}",
+    x="quarter",
+    metric="metric",
+    value="level",
     level_fmt=ct.Number(decimals=0),
 )
 html = card.as_raw_html()
 ```
 
-The card is titled with the parent, subtitled `120,000 → 127,348 · Q1 → Q2`,
-and shows the parent's percent change (omitted when its first level is not
-positive), the operator badge, and the waterfall: Sessions +4.0 pp,
-Conversion rate +3.4 pp, Avg order value -1.3 pp, total +6.1 pp. As with
-`DriverTree`, `op` may be omitted and is inferred from the series.
+[Levels from a dataframe](#levels-from-a-dataframe) explains the columns, how
+periods are ordered, and how to pass plain numbers instead.
+
+The card is titled with the parent, subtitled
+`120,000 → 127,348 · 2026-Q1 → 2026-Q2`, and shows the parent's percent change
+(omitted when its first level is not positive), the operator badge, and the
+waterfall: Sessions +4.0 pp, Conversion rate +3.4 pp, Avg order value -1.3 pp,
+total +6.1 pp. As with `DriverTree`, `op` may be omitted and is inferred from
+the series.
 
 `units="percent"` (the default) gives each step in percentage points of the
 parent's change, the tree's wire contribution. `units="absolute"` gives it in
@@ -836,9 +871,15 @@ off).
 
 `intervals={"sessions": (2.1, 5.8)}` adds whiskers per child, in `units`; a
 child with an interval is coloured by it, and one without keeps the tree's
-colour. `samples=` takes joint `(start draws, end draws)` for the parent and
-every child, and the same rule applies: draw *i* of every node must come from
-the same posterior draw or bootstrap replicate. Each draw runs the tree's
+colour. It is always a mapping; from a dataframe with one row per child, build
+it with `dict(zip(df["metric"], zip(df["lo"], df["hi"])))`.
+
+`samples=` takes [joint draws](#waterfall-plots) of the first and last level
+of the parent and every child. With a dataframe, pass a second one with the
+same period, metric and value column names and one row per period, metric and
+draw, and name its draw ids: `samples=level_draws, draw="draw"`. Every metric
+needs the same ids in both periods; other periods are ignored. With a mapping,
+pass `(start draws, end draws)` per node id. Each draw runs the tree's
 arithmetic (whether a `×` identity holds is decided once, from `series`);
 bars are means and whiskers are quantiles, coloured as the draws imply, so
 they can differ from the tree's wire colours. With `units="level"` the start
@@ -884,7 +925,7 @@ table = ct.CoefTable(pl.DataFrame({"metric": ["Revenue"]}), rows="metric").spark
     ),
 )
 
-# Direct plots and card regions receive aligned arrays, not dataframe fields.
+# These take arrays, so their extras are arrays too.
 extras = [ct.TooltipValues("Sample size", [10, 20, 30])]
 line = sparkline_bar(
     [0, 2, 4], [1, None, 5], [None] * 3, [None] * 3,
@@ -907,8 +948,9 @@ Primary values are bold; the x coordinate is context, not the headline.
 Labels default to `Value` and `x`; forest inspection uses only `value_label`.
 
 `TooltipField` binds **main-frame scalar columns for forest plots**, main-frame
-list columns for list-mode sparklines, and **companion-frame scalar columns**
-when `data=` is supplied. Companion sorting applies the same permutation to
+list columns for list-mode sparklines, **companion-frame scalar columns**
+when a sparkline has `data=`, and columns of the dataframe a `waterfall` or
+`Waterfall` is drawn from. Companion sorting applies the same permutation to
 the extra measures. List-mode drawing retains its input order. Extras never
 affect plot domains or make an otherwise blank table cell drawable.
 
@@ -917,32 +959,42 @@ field; `sparkline_bar` and `Trend` require each field to match the point arrays.
 For `sparkline_multi`, `tooltip_values` is an outer sequence aligned to the
 input traces: include an empty entry for any trace without extras. An empty
 outer sequence means no extras on any trace. `Trace` remains unchanged.
-Direct plots/regions reject unresolved `Tooltip.fields`; extra values without
-an enabled tooltip raise `SpecError`.
+Other direct plots and regions, and `DriverWaterfall`, reject
+`Tooltip.fields`; extra values without an enabled tooltip raise `SpecError`.
 
-**Waterfalls.** `waterfall` and `Waterfall` take `tooltip_values` with one
-value per `Step`, in input order; subtotal, residual and total bars take none.
-Each value stays with its step through `order="magnitude"`. A folded step's
-extras are not shown: the fold bar lists its members with their values
-instead. Change bars also show their share of the total change (omitted when
-the total change formats to zero) and the running total they reach.
-`DriverWaterfall` takes one value per child of its breakout, lists each
+**Waterfalls.** With a dataframe that has one row per step, name extra columns
+in `Tooltip(fields=...)`, as below. With a list or `samples=`, pass
+`tooltip_values` with one value per step, in input order. Subtotal, residual
+and total bars take no extras. Each value stays with its step through
+`order="magnitude"`. A folded step's extras are not shown: the fold bar lists
+its members with their values instead. Change bars also show their share of
+the total change (omitted when the total change formats to zero) and the
+running total they reach.
+`DriverWaterfall` takes `tooltip_values` with one value per child, in the
+breakout's order, even when its levels come from a dataframe. It lists each
 child's own percent change first, and labels the primary value
 "Contribution" unless `value_label` is set.
 
 ```python
 import coeftable as ct
+import polars as pl
 from coeftable.cards import Card, Waterfall
-from coeftable.plots import Step
 
+drivers = pl.DataFrame({
+    "driver": ["Traffic", "Conversion rate", "Avg order value"],
+    "contribution": [5.2, 4.1, -1.6],
+    "own_change": [8.1, 3.9, -1.4],
+})
+own_change = ct.TooltipField(
+    "own_change", label="Own change", fmt=ct.Percent(decimals=1, signed=True)
+)
 card = Card("Revenue", content=[
     Waterfall(
-        data=[Step("Traffic", 5.2), Step("Conversion rate", 4.1), Step("Avg order value", -1.6)],
+        drivers,
+        label="driver",
+        value="contribution",
         fmt=ct.Number(decimals=1, suffix=" pp"),
-        tooltip=ct.Tooltip(value_label="Contribution"),
-        tooltip_values=[
-            ct.TooltipValues("Own change", [8.1, 3.9, -1.4], fmt=ct.Percent(decimals=1, signed=True)),
-        ],
+        tooltip=ct.Tooltip(fields=[own_change], value_label="Contribution"),
     ),
 ])
 document = ct.interactive_html(card.as_raw_html(), full_document=True)
@@ -1219,19 +1271,23 @@ experimental and may change; it is deliberately not exported from the
 top-level `coeftable` namespace yet.
 
 ```python
+from datetime import date
+
 import coeftable as ct
+import polars as pl
 from coeftable.graph import DriverTree
 from coeftable.graph.breakout import Breakout
 from coeftable.graph.timeline import TimelineEvent
 
-x = (0.0, 1.0, 2.0, 3.0)
-series = {
-    "revenue": (1000.0, 1071.0, 1144.0, 1219.0),
-    "users": (100.0, 105.0, 110.0, 115.0),
-    "aov": (10.0, 10.2, 10.4, 10.6),
-    "us": (600.0, 640.0, 680.0, 720.0),
-    "eu": (400.0, 431.0, 464.0, 499.0),
-}
+# `unpivot` turns one column per metric into one row per week and metric.
+levels = pl.DataFrame({
+    "week": [date(2026, 3, 2), date(2026, 3, 9), date(2026, 3, 16), date(2026, 3, 23)],
+    "revenue": [1000.0, 1071.0, 1144.0, 1219.0],
+    "users": [100.0, 105.0, 110.0, 115.0],
+    "aov": [10.0, 10.2, 10.4, 10.6],
+    "us": [600.0, 640.0, 680.0, 720.0],
+    "eu": [400.0, 431.0, 464.0, 499.0],
+}).unpivot(index="week", variable_name="metric", value_name="level")
 titles = {"revenue": "Revenue", "users": "Users", "aov": "AOV", "us": "US", "eu": "EU"}
 breakouts = {
     "revenue": (
@@ -1239,14 +1295,17 @@ breakouts = {
         Breakout(key="region", label="by region", op="+", children=("us", "eu")),
     )
 }
-events = (TimelineEvent(at=1.0, label="Launch", color="#4C72B0", affects=("revenue", "users")),)
+# `at` is a position counted from zero, so 1 is the second week.
+events = (TimelineEvent(at=1, label="Launch", color="#4C72B0", affects=("revenue", "users")),)
 
 report = DriverTree(
-    series,
+    levels,
     titles,
     breakouts,
     ct.Percent(decimals=1),
-    x,
+    x="week",
+    metric="metric",
+    value="level",
     events=events,
     level_fmt=ct.Number(decimals=1),
 )
@@ -1318,15 +1377,13 @@ index and no heading to show, so the strip is omitted rather than reserving
 space for a bare axis; supplying either one brings it back.
 
 Tick labels on the strip, each event pin's trailing period text, and every
-card's own sparkline x axis all come from one callable, `period_label`: it
-maps a zero-based period index to display text and defaults to
-`coeftable.graph.timeline.default_period_label` (`W1`, `W2`, ...), which is
-why a report built with no `period_label` argument renders exactly the
-weekly labels used above. Pass your own, e.g.
-`period_label=lambda i: f"M{int(i) + 1}"`, and it reaches the strip's ticks,
-its event pins, and every card's axis together — the one parameter that
-makes a report period-neutral, so monthly, daily, or quarterly data renders
-its own correct labels instead of a hardcoded week count.
+card's own sparkline x axis all come from one callable, `period_label`. With a
+dataframe it receives the period's own value and defaults to that value's
+text, such as `2026-03-09` above; `period_label=lambda d: f"{d:%b %d}"` shows
+`Mar 09` instead. With a mapping it receives the coordinate from `x` and
+defaults to `coeftable.graph.timeline.default_period_label` (`W1`, `W2`, ...
+counted from zero); pass, for example, `period_label=lambda i: f"M{int(i) + 1}"`
+for monthly data.
 
 **Switchers can nest.** Every level of the tree may carry its own switcher at
 the same time — revenue by drivers or region, and within drivers, active users
@@ -1364,6 +1421,38 @@ measured, exact-width timeline strip whenever events or a `strip_title` call
 for one. `report.measure()`,
 `report.as_raw_html()`, and its `_repr_html_` notebook display all work the
 same way they do for a plain `Graph`.
+
+### Levels from a dataframe
+
+`DriverTree` and `DriverWaterfall` read one row per period and metric. `x`,
+`metric` and `value` name the columns of periods, node ids and levels. Each
+metric in the breakouts needs exactly one value per period; rows of other
+metrics are ignored. The period column decides the order:
+
+| Period column | Order |
+|---|---|
+| Dates, timestamps, pandas periods | By time; a hole is refused |
+| Numbers | Ascending |
+| Ordered categories (polars `Enum`, pandas ordered `Categorical`) | Category order |
+| Year-first text, all in one format and length, such as `2026-Q1`, `2026/03` or `20260301` | By time |
+| Other text, such as month names | Row order |
+
+**Sort other text by time before you pass it**, or use a date or an ordered
+category. Text in the wrong order can draw the bridge backwards, showing
+increases as decreases. Shuffled rows are usually refused, because every
+metric must list its periods in the same order, but a wrong order shared by
+every metric goes unnoticed. A pandas `groupby` produces one: it sorts month
+names alphabetically, putting `Feb` before `Jan`.
+
+Dates have a hole when their longest gap is more than 1.5 times the shortest.
+Daily data without weekends therefore needs a text or number period column,
+which treats the days as consecutive; in polars,
+`pl.col("day").dt.to_string("%Y-%m-%d")` gives one. No other kind of column can
+reveal a period that is missing for every metric.
+
+To pass plain numbers instead, make `series` a mapping of node id to levels,
+such as `{"revenue": [1000.0, 1071.0], ...}`, set `x` to evenly spaced
+coordinates such as `[0, 1]`, and leave out `metric` and `value`.
 
 ## Staged event flows (experimental)
 
