@@ -18,9 +18,9 @@ from typing import Any, overload
 import narwhals as nw
 
 from coeftable._axis import _coerce_temporal, _detect_temporal
-from coeftable.errors import ColumnNotFoundError, SpecError
+from coeftable.errors import SpecError, missing_columns
 from coeftable.format import coerce_numeric
-from coeftable.tooltips import TooltipField, TooltipValues, format_tooltip_values
+from coeftable.tooltips import TooltipField, TooltipValues, _field_values, format_tooltip_values
 
 
 @dataclass(frozen=True)
@@ -218,14 +218,7 @@ def resolve_list_series(
         lower_raw = _row_cell(lower_col, i) if lower_col is not None else None
         upper_raw = _row_cell(upper_col, i) if upper_col is not None else None
         x_raw = _row_cell(x_col, i) if x_col is not None else None
-        extras = [
-            TooltipValues(
-                field.label if field.label is not None else field.source,
-                _row_cell(column, i),
-                field.fmt,
-            )
-            for field, column in extra_cols
-        ]
+        extras = [_field_values(field, _row_cell(column, i)) for field, column in extra_cols]
         series.append(
             _build_series(
                 y_raw, lower_raw, upper_raw, x_raw, row_key=row_key, tooltip_values=extras
@@ -385,12 +378,7 @@ def resolve_companion_series(
             [x_all[i] for i in indices] if x_all is not None else None,
             row_key=row_key,
             tooltip_values=[
-                TooltipValues(
-                    field.label if field.label is not None else field.source,
-                    [column[i] for i in indices],
-                    field.fmt,
-                )
-                for field, column in extra_cols
+                _field_values(field, [column[i] for i in indices]) for field, column in extra_cols
             ],
         )
         return _sorted_by_x(built) if x_all is not None else built
@@ -434,6 +422,7 @@ def resolve_companion_series(
 
 def _validate_tooltip_sources(frame: nw.DataFrame, fields: Sequence[TooltipField]) -> None:
     """Report unknown extra fields consistently across dataframe backends."""
-    for field in fields:
-        if field.source not in frame.columns:
-            raise ColumnNotFoundError(field.source)
+    available = frame.columns
+    missing = [field.source for field in fields if field.source not in available]
+    if missing:
+        raise missing_columns(missing, available)

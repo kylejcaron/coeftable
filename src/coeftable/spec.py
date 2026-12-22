@@ -55,7 +55,13 @@ from coeftable.theme import (
     _dotplot_color_domain,
     role_for,
 )
-from coeftable.tooltips import Tooltip, TooltipValues, _resolved_tooltip, format_tooltip_values
+from coeftable.tooltips import (
+    Tooltip,
+    TooltipValues,
+    _field_values,
+    _resolved_tooltip,
+    format_tooltip_values,
+)
 
 if TYPE_CHECKING:
     from great_tables import GT
@@ -619,11 +625,7 @@ class Forest:
         value, low, high = source_state.value, source_state.low, source_state.high
         tooltip_columns = format_tooltip_values(
             [
-                TooltipValues(
-                    field.label if field.label is not None else field.source,
-                    scan.frame[field.source].to_list(),
-                    field.fmt,
-                )
+                _field_values(field, scan.frame[field.source].to_list())
                 for field in self.tooltip.fields
             ]
             if self.tooltip

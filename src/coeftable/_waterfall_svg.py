@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from itertools import pairwise
 from numbers import Real
 from typing import Any, Literal, NamedTuple
 
+from narwhals.typing import IntoDataFrame
+
+from coeftable._long_frame import step_inputs
 from coeftable.errors import SpecError
 from coeftable.format import Format, Number, Percent, _formatted, _signed
 from coeftable.svg import (
@@ -877,9 +880,15 @@ def _emitter_layout(
     )
 
 
-def waterfall(
-    data: Sequence[Step | Subtotal],
+def waterfall(  # noqa: PLR0913
+    data: Sequence[Step | Subtotal] | IntoDataFrame,
     *,
+    label: str | None = None,
+    value: str | None = None,
+    interval: tuple[str, str] | None = None,
+    samples: str | None = None,
+    draw: str | tuple[str, ...] | None = None,
+    subtotals: Mapping[str, str] | None = None,
     observed_total: float | None = None,
     residual_label: str = "Unexplained",
     total_interval: tuple[float, float] | None = None,
@@ -904,7 +913,22 @@ def waterfall(
     Parameters
     ----------
     data
-        `Step` entries in order, with optional `Subtotal` bars between them.
+        `Step` entries in order, with optional `Subtotal` bars between them; or a long
+        dataframe (pandas, polars or pyarrow) whose columns the next six keywords name.
+        Steps keep the order in which their labels first appear.
+    label
+        Dataframe column of step names; one row per step, or one per step and draw.
+    value
+        Dataframe column of changes; one row per step.
+    interval
+        Dataframe columns ``(lower, upper)``, with `value`; one row per step.
+    samples
+        Dataframe column of joint draws, instead of `value`; one row per step and draw.
+    draw
+        Dataframe column, or tuple of columns, identifying each draw of `samples`; every
+        step needs the same ids, and rows are matched by them.
+    subtotals
+        Subtotal label to the step it follows, for a dataframe of either row shape.
     observed_total
         The measured total change, as a single number; per-draw observed totals are not
         accepted. A gap from the sum of the steps that does not format to zero under
@@ -945,10 +969,11 @@ def waterfall(
     tooltip
         Attach bar inspection (activate it with `coeftable.interactive_html`): each
         bar's value and interval, a change's share of the total and the running total,
-        a fold's members, and `tooltip_values`.
+        a fold's members, and `tooltip_values`. Its `fields` name dataframe columns and
+        need one row per step.
     tooltip_values
-        Extra measures, one value per `Step` in input order; they stay with their step
-        through ordering. Requires `tooltip`.
+        Extra measures, one value per `Step` in input order, shown after the tooltip's
+        fields; they stay with their step through ordering. Requires `tooltip`.
 
     Returns
     -------
@@ -959,9 +984,23 @@ def waterfall(
     ------
     SpecError
         On invalid entries or options.
+    ColumnNotFoundError
+        When a named dataframe column is absent.
     """
-    layout = _emitter_layout(
+    inputs = step_inputs(
         data,
+        name="waterfall",
+        label=label,
+        value=value,
+        interval=interval,
+        samples=samples,
+        draw=draw,
+        subtotals=subtotals,
+        tooltip=tooltip,
+        tooltip_values=tooltip_values,
+    )
+    layout = _emitter_layout(
+        inputs.data,
         observed_total=observed_total,
         residual_label=residual_label,
         total_interval=total_interval,
@@ -984,6 +1023,6 @@ def waterfall(
         theme=theme,
         width=width,
         height=height,
-        tooltip=tooltip,
-        tooltip_values=tooltip_values,
+        tooltip=inputs.tooltip,
+        tooltip_values=inputs.tooltip_values,
     )
