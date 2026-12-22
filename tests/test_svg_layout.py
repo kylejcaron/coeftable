@@ -6,7 +6,8 @@ from coeftable._svg_layout import _clip_label, _legend_places, _text_width
 
 
 @pytest.mark.parametrize(
-    "text", ["2024", "-80", "$1,000", "1,234,567", "Conversion rate", "Traffic", "-12.5%", "é"]
+    "text",
+    ["2024", "-80", "$1,000", "1,234,567", "Conversion rate", "Traffic", "-12.5%", "Jul", "FL"],
 )
 def test_labels_whose_narrow_letters_make_up_for_wide_ones_keep_the_plain_width(text):
     assert _text_width(text, 9.0) == len(text) * 9.0 * 0.6
