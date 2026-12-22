@@ -21,9 +21,11 @@ from coeftable.tooltips import Tooltip, TooltipValues, _field_values
 from coeftable.waterfall import Step, Subtotal
 
 # Text whose order is time order, once every period has the same shape. The first line keeps
-# out eight digits that read as day, month, year, such as 20012026.
+# out day, month, year without separators, such as 20012026 or 200126. The second keeps out
+# times with a UTC offset, whose clock readings are not in time order.
 _YEAR_FIRST = re.compile(
-    r"(?!(19|20)(0[1-9]|1[0-2])(19|20)[0-9]{2}$)"
+    r"(?!(19|20)(0[1-9]|1[0-2])((19|20)[0-9]{2}|1[3-9]|[2-9][0-9])$)"
+    r"(?!.*[T :][0-9:.]+-)"
     r"(19|20)[0-9]{2}[0-9]*([-/ :T.][QW]?[0-9]+|[QW][0-9]+)*Z?"
 )
 

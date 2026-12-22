@@ -446,6 +446,11 @@ ORDERED_MONTHS = pa.DictionaryArray.from_arrays([1, 0], MONTHS, ordered=True)
         (pl.Series(["2026-04-01T00:00", "2026-03-01T00:00"]), "2026-03-01T00:00"),
         (pl.Series(["12012025", "01012026"]), "12012025"),
         (pl.Series(["20122025", "20012026"]), "20122025"),
+        (pl.Series(["201225", "200126"]), "201225"),
+        (
+            pl.Series(["2026-11-01T01:30-04:00", "2026-11-01T01:00-05:00"]),
+            "2026-11-01T01:30-04:00",
+        ),
         (pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([ORDERED_MONTHS]))), "Jan"),
         (pa.DictionaryArray.from_arrays([1, 0], MONTHS), "Feb"),
         (
@@ -479,6 +484,8 @@ ORDERED_MONTHS = pa.DictionaryArray.from_arrays([1, 0], MONTHS, ordered=True)
         "timestamp-text",
         "day-first",
         "day-first-on-the-20th",
+        "day-first-short-year",
+        "text-with-utc-offsets",
         "arrow-pandas-ordered-dictionary",
         "pyarrow-unordered-dictionary",
         "clock-change",
