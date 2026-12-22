@@ -608,6 +608,7 @@ EXPECTED_CARD_EXPORTS = {
     "resolve_content",
     "Trend",
     "Waterfall",
+    "GroupedWaterfall",
     "MeasuredCard",
     "MeasuredPanel",
     "Pane",
