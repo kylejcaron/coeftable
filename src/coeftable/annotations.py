@@ -20,6 +20,17 @@ type Layer = Literal["underlay", "overlay"]
 type Dash = Literal["solid", "dashed", "dotted"]
 type AnnotationSource = int | float | dt.date | dt.datetime | str
 
+_AXES: tuple[Axis, ...] = ("x", "y")
+_LAYERS: tuple[Layer, ...] = ("underlay", "overlay")
+_DASHES: tuple[Dash, ...] = ("solid", "dashed", "dotted")
+
+
+def _choice_error(name: str, allowed: Sequence[str], value: object) -> SpecError:
+    """Name an unknown option and every value it may take."""
+    *rest, last = (repr(option) for option in allowed)
+    joiner = ", or " if len(rest) > 1 else " or "
+    return SpecError(f"{name} must be {', '.join(rest)}{joiner}{last}; got {value!r}.")
+
 
 def _validate_coordinate(value: AnnotationSource, *, name: str) -> None:
     """Validate a declaration's literal-or-field coordinate."""
@@ -52,19 +63,15 @@ class Rule:
     def __post_init__(self) -> None:
         """Validate declaration-only rule styling and coordinates."""
         _validate_coordinate(self.at, name="coordinate")
-        if self.layer not in ("underlay", "overlay"):
-            raise SpecError(
-                f"Annotation layer must be 'underlay' or 'overlay'; got {self.layer!r}."
-            )
+        if self.layer not in _LAYERS:
+            raise _choice_error("Annotation layer", _LAYERS, self.layer)
         _validate_unit_interval(self.opacity, name="opacity")
         if isinstance(self.width, bool) or not isinstance(self.width, (int, float)):
             raise SpecError("Annotation width must be a finite positive number.")
         if not math.isfinite(self.width) or self.width <= 0:
             raise SpecError("Annotation width must be a finite positive number.")
-        if self.dash not in ("solid", "dashed", "dotted"):
-            raise SpecError(
-                f"Annotation dash must be 'solid', 'dashed', or 'dotted'; got {self.dash!r}."
-            )
+        if self.dash not in _DASHES:
+            raise _choice_error("Annotation dash", _DASHES, self.dash)
 
 
 @dataclass(frozen=True)
@@ -83,10 +90,8 @@ class Band:
         """Validate declaration-only band styling and coordinates."""
         _validate_coordinate(self.start, name="start")
         _validate_coordinate(self.end, name="end")
-        if self.layer not in ("underlay", "overlay"):
-            raise SpecError(
-                f"Annotation layer must be 'underlay' or 'overlay'; got {self.layer!r}."
-            )
+        if self.layer not in _LAYERS:
+            raise _choice_error("Annotation layer", _LAYERS, self.layer)
         _validate_unit_interval(self.opacity, name="opacity")
 
 
@@ -111,6 +116,15 @@ class ResolvedRule:
     width: float
     dash: Dash
 
+    def __post_init__(self) -> None:
+        """Refuse an unknown axis, layer or dash instead of drawing it wrongly."""
+        if self.axis not in _AXES:
+            raise _choice_error("ResolvedRule axis", _AXES, self.axis)
+        if self.layer not in _LAYERS:
+            raise _choice_error("ResolvedRule layer", _LAYERS, self.layer)
+        if self.dash not in _DASHES:
+            raise _choice_error("ResolvedRule dash", _DASHES, self.dash)
+
 
 @dataclass(frozen=True)
 class ResolvedBand:
@@ -129,6 +143,13 @@ class ResolvedBand:
     affect_domain: bool
     color: str | None
     opacity: float
+
+    def __post_init__(self) -> None:
+        """Refuse an unknown axis or layer instead of drawing it wrongly."""
+        if self.axis not in _AXES:
+            raise _choice_error("ResolvedBand axis", _AXES, self.axis)
+        if self.layer not in _LAYERS:
+            raise _choice_error("ResolvedBand layer", _LAYERS, self.layer)
 
 
 type ResolvedAnnotation = ResolvedRule | ResolvedBand

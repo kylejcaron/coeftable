@@ -53,6 +53,10 @@ def test_observed_total_residual():
         tiny = layout_waterfall(_steps(5.2, 4.1, -1.6), fmt=signed, observed_total=observed)
         assert not _of(tiny, "residual")
 
+    # An exact split misses by 5.6e-17 in floats, which this format would write out.
+    noise = layout_waterfall(_steps(0.1, 0.2), fmt=lambda v: f"{v:.3g}", observed_total=0.3)
+    assert not _of(noise, "residual")
+
     named = layout_waterfall(
         _steps(5.2, 4.1, -1.6), fmt=FMT, observed_total=8.4, residual_label="Unattributed"
     )

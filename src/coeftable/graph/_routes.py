@@ -8,6 +8,9 @@ from typing import Literal
 type Box = tuple[int, int, int, int]
 type Point = tuple[float, float]
 
+C_LOOP_REACH = 0.75
+"""How far `route_c_loop`'s cubic bulges, as a share of its control offset."""
+
 
 @dataclass(frozen=True, slots=True)
 class Route:
@@ -299,8 +302,15 @@ def route_c_loop(
     offset: float,
     side: Literal["left", "right"],
     bound: float | None = None,
+    control: float | None = None,
 ) -> Route:
     """Route a same-stage loop around ``side``.
+
+    ``offset`` places the label and the route's outer bound. ``control``
+    places the cubic's control points and defaults to ``offset``. The drawn
+    line only bulges out to ``C_LOOP_REACH`` of ``control``, so a caller may
+    pass a larger ``control`` to push the line out, as long as that reach
+    stays within ``offset``.
 
     ``bound`` overrides the corridor's base edge; pass the whole stage
     column's own outer edge (not just this wire's two endpoints) so the
@@ -310,32 +320,32 @@ def route_c_loop(
     sibling on another lane may still occupy the space between an
     endpoint's own edge and the stage's outer edge — before the turning
     cubic begins, so that cubic's own control hull (bounded between the
-    stage edge and the further-out ``corridor``) sits entirely outside
+    stage edge and the further-out control points) sits entirely outside
     the stage, never re-entering it. Omitting ``bound`` keeps the
     original, single cubic directly between the two boxes' own edges
     unchanged.
     """
+    pull = offset if control is None else control
     if side == "left":
         sx, sy = _left(src)
         dx, dy = _left(dst)
         edge = min(src[0], dst[0]) if bound is None else bound
         corridor = edge - offset
+        bend = edge - pull
     else:
         sx, sy = _right(src)
         dx, dy = _right(dst)
         edge = max(src[0] + src[2], dst[0] + dst[2]) if bound is None else bound
         corridor = edge + offset
+        bend = edge + pull
     middle_y = (sy + dy) / 2
     if bound is None:
-        path = (
-            f"M{_n(sx)},{_n(sy)} C{_n(corridor)},{_n(sy)} "
-            f"{_n(corridor)},{_n(dy)} {_n(dx)},{_n(dy)}"
-        )
+        path = f"M{_n(sx)},{_n(sy)} C{_n(bend)},{_n(sy)} {_n(bend)},{_n(dy)} {_n(dx)},{_n(dy)}"
         xs = (corridor, sx, dx)
     else:
         path = (
             f"M{_n(sx)},{_n(sy)} L{_n(edge)},{_n(sy)} "
-            f"C{_n(corridor)},{_n(sy)} {_n(corridor)},{_n(dy)} {_n(edge)},{_n(dy)} "
+            f"C{_n(bend)},{_n(sy)} {_n(bend)},{_n(dy)} {_n(edge)},{_n(dy)} "
             f"L{_n(dx)},{_n(dy)}"
         )
         xs = (corridor, sx, edge, dx)

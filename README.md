@@ -308,6 +308,30 @@ from dataclasses import replace
 my_theme = replace(BLUE, favorable="#0072B2")
 ```
 
+Colours do not adapt to each other. `surface` is the table background and `band`
+fills alternating rows, so darkening only `surface` leaves the light bands and
+the dark text in place. For a dark table, set them
+together with the colours drawn on top:
+
+```python
+dark = replace(
+    MONO,
+    surface="#1E1E1E",
+    band="#2A2A2A",
+    text="#F0F0F0",
+    muted="#B0B0B0",
+    axis="#B0B0B0",
+    rule="#4A4A4A",
+    favorable="#F0F0F0",
+    unfavorable="#F0F0F0",
+    inconclusive="#7A7A7A",
+    neutral="#B0B0B0",
+)
+```
+
+Tables with several series or gradient dotplots also need a `series_palette` or
+`dotplot_palette` that shows up on the dark background.
+
 Use `with_direction` to mark rows where lower values are favourable (reusing
 the `df` frame from [Quick start](#quick-start)):
 
@@ -945,15 +969,19 @@ and `tooltip` work as for `waterfall`.
 
 **Same numbers as the tree.** Without `intervals` or `samples`, the step
 values, their colours and the `×` gap badge equal `DriverTree`'s wire
-contributions, node colours and badge for the same breakout. (With only two
+contributions, node colours and badge for the same breakout. The colours follow
+a rule of thumb, not a statistical test; [Driver-tree
+reports](#driver-tree-reports-experimental) says what they do and do not mean.
+(With only two
 observations, which `DriverTree` does not accept, a step is coloured by its
-child's own change.) One difference: the tree adds an "Unattributed" card to a
-`+` breakout only when the children miss the parent by more than 0.5% of its
-level, averaged over the periods or at either endpoint, whichever is larger.
-The waterfall adds an "Unattributed" step whenever the gap does not format to
-zero under `fmt`, so for a `+` breakout its total bar equals the observed
+child's own change.) Both add an "Unattributed" part to a `+` breakout whenever
+the children's contributions miss the parent's change by an amount that does
+not format to zero under `fmt`. So the waterfall's total bar equals the observed
 change to within `fmt`'s rounding (a gap that formats to zero draws no
-residual, and the bar is the plain sum of the steps). A `×` breakout never
+residual, and the bar is the plain sum of the steps). One difference: the tree
+also adds the card when the children miss the parent's level by more than 0.5%,
+averaged over the periods or at either endpoint, whichever is larger, even if
+the change adds up. A `×` breakout never
 gets a residual step. Past that 0.5% tolerance it gets the gap badge, as in
 the tree, and the total bar equals the observed change. Within the tolerance
 the total bar is the change the children imply, and each endpoint may miss
@@ -1473,22 +1501,46 @@ arithmetic for the gap.
 
 A child may subtract from its parent. Growth accounting —
 `DAU = retained + new + resurrected − churned`, where churn is negative —
-decomposes correctly. The credibility statistics work in log space and so
-need positive levels; a signed child simply gets no uncertainty ribbon and
-claims no direction, exactly as an injected residual does, rather than
-refusing the whole tree.
+decomposes correctly. The bands described below work in log space and so
+need positive levels; a child that reaches zero or below simply gets no ribbon
+on its sparkline and claims no direction, exactly as an injected residual does,
+rather than refusing the whole tree.
 
-Each decomposition is checked against its own arithmetic: a parent that
-should equal the sum or product of its children but falls short gets an
-injected `"Unattributed"` residual card (additive shortfalls) or a reported
-gap badge (multiplicative shortfalls, which have no subtraction fix), and a
-decomposition explaining under 80% of its parent refuses to build rather than
-render a misleading tree. Every wire's label role comes from its own child's
-noise-aware confidence interval, so a wobbly delta renders muted with a
-`· ns` marker instead of a confident color. Anti-correlated siblings (movers
-that trade off against each other week to week) surface a callout hosted on
-one of the participating children, so it stays visible only alongside that
-alternative rather than the parent, which stays visible under every switch.
+Each decomposition is checked against its own arithmetic. A `+` breakout gets
+an injected `"Unattributed"` residual card when its children's contributions
+miss the parent's change by an amount that shows under `fmt`, or when they miss
+the parent's level by more than 0.5%. A `×` breakout more than 0.5% off gets a
+gap badge instead, since it has no subtraction fix. A decomposition explaining
+under 80% of its parent refuses to build rather than render a misleading tree.
+
+Each wire's label is coloured by comparing its own child's change across the
+window with how much that child usually moves from one period to the next. The
+band around the change is twice the standard deviation of the period-to-period
+log changes. If the band includes no change, the label is muted and ends in
+`· ns`; otherwise it is coloured according to `direction`. With
+`direction="neutral"` a label that has a band always gets the neutral colour.
+
+This band is a rule of thumb, not a confidence interval or a statistical test.
+It treats each period's wobble as independent of the next, makes no allowance
+for trends or seasonality, and can rest on as few as two changes. It also does
+not widen as the window gets longer, so a metric that drifts, with each change
+building on the last, is coloured too readily over a long window. So:
+
+- **A muted label** means the change does not stand out from the child's usual
+  movement, or that no band could be calculated. It does not mean that nothing
+  changed or that the child did not matter.
+- **A coloured label** means the change does stand out. It does not mean that
+  the change is proven to be real, or say what caused it.
+
+The ribbon on each sparkline comes from the same period-to-period changes and
+is the same kind of rough guide.
+
+Siblings that are not muted get a trade-off callout when they move against each
+other from period to period: the correlation between their changes is below
+−0.5. That is also a rule of thumb. The callout sits on one of the participating children, so it
+stays visible only alongside that alternative rather than the parent, which
+stays visible under every switch.
+
 The root card renders no text of its own; pass `caption=` to add one. It
 wraps to fit the card using an estimated character width, growing across
 as many lines as that estimate needs. Runs of whitespace collapse to a
