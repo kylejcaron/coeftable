@@ -301,7 +301,7 @@ def place_x(
     A date becomes seconds since 1970 in UTC, and a plain `date` means midnight there.
     A numpy datetime64 is a time without a time zone.
     Numbers come back as the objects given, after one scan of their types, except that
-    a `Decimal` in `x_domain` becomes a float.
+    a `Decimal` in `x_domain` or a marker position becomes a float.
 
     Parameters
     ----------

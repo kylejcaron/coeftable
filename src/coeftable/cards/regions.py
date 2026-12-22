@@ -426,8 +426,8 @@ class Trend(Region):
     An omitted ``x_domain`` spans ``x``. An omitted ``domain`` spans ``y``, ``lower``,
     ``upper`` and ``ref``, plus 8% padding. Both also span annotations with
     ``affect_domain=True``. The rules of ``Events`` never widen a range. A ``Decimal`` in
-    ``x_domain``, ``domain`` or ``ref`` is read as a float. Ranges are
-    worked out when the card is drawn, so a copy made with `dataclasses.replace` fits
+    ``x_domain``, ``domain``, ``ref`` or an annotation's position is read as a float.
+    Ranges are worked out when the card is drawn, so a copy made with `dataclasses.replace` fits
     its own values.
 
     ``tooltip=Tooltip()`` enables passive observation metadata. Extras are

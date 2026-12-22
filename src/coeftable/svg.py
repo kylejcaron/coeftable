@@ -2026,7 +2026,8 @@ def sparkline_multi(  # noqa: PLR0913
     dates too, and tooltips show dates. Times with a time zone are placed in UTC and
     cannot be mixed with times without one; a plain `date` means midnight on the
     plot's axis and fits beside either. A missing `x` is a gap.
-    A `Decimal` in `x_domain`, `domain` or `ref` is read as a float.
+    A `Decimal` in `x_domain`, `domain`, `ref` or an annotation's position is read as
+    a float.
 
     Parameters
     ----------
@@ -2252,7 +2253,8 @@ def sparkline_bar(
     dates too, and tooltips show dates. Times with a time zone are placed in UTC and
     cannot be mixed with times without one; a plain `date` means midnight on the
     plot's axis and fits beside either. A missing `x` is a gap.
-    A `Decimal` in `x_domain`, `domain` or `ref` is read as a float.
+    A `Decimal` in `x_domain`, `domain`, `ref` or an annotation's position is read as
+    a float.
 
     Draws one trace as `sparkline_multi` does, from flat parallel arrays and a
     single `color`.
@@ -2464,7 +2466,8 @@ def sparkline_axis(
     Parameters
     ----------
     x_domain
-        The x-domain of the plots above, as two numbers or two dates. Plots that
+        The x-domain of the plots above, as two numbers or two dates. A `Decimal`
+        here or in `y_axis_domain` is read as a float. Plots that
         work out their own x-domain do not report it, so when an annotation widens
         theirs, give them and this axis the same `x_domain`.
     fmt
