@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -30,7 +30,7 @@ _ROUNDING_SHARE = 1e-9
 
 
 @contextmanager
-def _naming(subject: str) -> Iterator[None]:
+def _naming(subject: str) -> Generator[None, None, None]:
     """Put `subject` in front of the message of any `SpecError` raised inside."""
     try:
         yield
