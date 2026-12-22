@@ -791,7 +791,9 @@ class Waterfall(Region):
     ``tooltip`` may then have fields, which name columns with one row per step. The
     dataframe is read once, here: the region stores the resulting entries, tooltip and
     tooltip values, and resets these keywords to None. To give a copy another dataframe
-    with `dataclasses.replace`, name its columns again.
+    with `dataclasses.replace`, name its columns again; if the tooltip has fields, also
+    pass ``tooltip`` and ``tooltip_values`` again, or the copy keeps the first
+    dataframe's values.
     """
 
     data: Sequence[Step | Subtotal] | IntoDataFrame

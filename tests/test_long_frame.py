@@ -107,12 +107,13 @@ def test_subtotals_and_tooltip_fields_follow_their_steps():
 
 
 def test_region_from_frame_equals_region_from_steps():
+    tooltip = Tooltip(fields=[TooltipField("own")])
     region = Waterfall(
         pl.DataFrame(ROWS),
         label="driver",
         value="pp",
         subtotals={"Funnel": "Conversion rate"},
-        tooltip=Tooltip(fields=[TooltipField("own")]),
+        tooltip=tooltip,
     )
     hand = Waterfall(
         [*STEPS[:2], Subtotal("Funnel"), STEPS[2]],
@@ -121,10 +122,16 @@ def test_region_from_frame_equals_region_from_steps():
     )
     assert region == hand
     assert replace(region, height=200) == replace(hand, height=200)
-    other = pl.DataFrame(ROWS).reverse()
-    assert replace(region, data=other, label="driver", value="pp") == replace(
-        hand, data=STEPS[::-1]
+    copy = replace(
+        region,
+        data=pl.DataFrame(ROWS).reverse(),
+        label="driver",
+        value="pp",
+        tooltip=tooltip,
+        tooltip_values=(),
     )
+    own = TooltipValues("own", ROWS["own"][::-1])
+    assert copy == Waterfall(STEPS[::-1], tooltip=Tooltip(), tooltip_values=[own])
 
 
 def test_decimal_values_and_number_labels():
