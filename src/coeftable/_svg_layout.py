@@ -14,18 +14,18 @@ from collections.abc import Callable, Iterable
 # decide whether a label would overrun a boundary, never to lay text out.
 _CHAR_WIDTH_RATIO = 0.6
 
-# Glyph widths as a fraction of font size, for the characters that differ from the mean:
-# about the widest that the macOS system font, Arial and Helvetica draw at 9 to 12px,
-# with the wide ones as in bold text.
+# Glyph widths as a fraction of font size: about the widest that the macOS system font,
+# Arial and Helvetica draw at 9 to 12px, with the wide ones as in bold text. Lowercase
+# letters left out here are as wide as the mean.
 _GLYPH_WIDTHS = {
     char: width
     for chars, width in (
         ("\u2030", 1.4),
-        ("%@W", 1.04),
+        ("%@W\u20a9", 1.04),
         ("Mm", 0.95),
         ("DGHNOQUw", 0.82),
         ("ABCEKPRSTVXYZ&", 0.75),
-        ("$\u00a3\u20ac\u00a5\u20b9\u20a9\u20bd", 0.72),
+        ("$\u00a3\u20ac\u00a5\u20b9\u20bd", 0.72),
         ("023456789", 0.63),
         ("FJL", 0.6),
         ("acekosvxyz", 0.55),

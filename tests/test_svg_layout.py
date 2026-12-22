@@ -20,6 +20,7 @@ def test_labels_whose_narrow_letters_make_up_for_wide_ones_keep_the_plain_width(
         ("80%", 20.2),
         ("100%", 24.5),
         ("$800", 23.5),
+        ("₩800", 25.8),
         ("NORTH", 32.9),
         ("WAU", 21.9),
         ("WWMM", 33.8),
