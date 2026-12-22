@@ -640,8 +640,12 @@ def _whisker(
     theme: Theme,
     *,
     vertical: bool = False,
+    outline: bool = False,
 ) -> str:
-    """One whisker across `centre`, clipped to the domain; caps only on unclipped ends."""
+    """One whisker across `centre`, clipped to the domain; caps only on unclipped ends.
+
+    `outline` draws it over a wider one in the background's colour, to show on any bar.
+    """
     low, high = interval
     lo, hi = project(_clamp(low, domain)), project(_clamp(high, domain))
     cap = min(thickness * 0.25, 5.0)
@@ -658,9 +662,16 @@ def _whisker(
     for bound, pixel in ((low, lo), (high, hi)):
         if domain[0] <= bound <= domain[1]:
             lines.append(segment(pixel, pixel, centre))
+    drawn = "".join(lines)
+    under = (
+        f'<g stroke="{_attr(theme.surface)}" stroke-width="3.25" stroke-linecap="square">'
+        f"{drawn}</g>"
+        if outline
+        else ""
+    )
     return (
-        f'<g class="ct-wf-whisker" stroke="{_attr(theme.text)}" stroke-width="1.25">'
-        f"{''.join(lines)}</g>"
+        f'{under}<g class="ct-wf-whisker" stroke="{_attr(theme.text)}" stroke-width="1.25">'
+        f"{drawn}</g>"
     )
 
 

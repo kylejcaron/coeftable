@@ -107,12 +107,12 @@ _LEGEND_SWATCH = 9
 _LEGEND_TEXT = 13
 _LEGEND_GAP = 14
 
-# Hues, in degrees, that read as bad and good on every other waterfall.
+# Hues, in degrees, that the default group colours leave out.
 _RED = (20.0, 340.0)
 _GREEN = (80.0, 170.0)
 
 
-def _reads_as_verdict(color: str) -> bool:
+def _is_red_or_green(color: str) -> bool:
     """Whether a hex colour is a red or a green; greys and other notations are neither."""
     if re.fullmatch(r"#[0-9a-fA-F]{3}", color):
         color = "#" + "".join(digit * 2 for digit in color[1:])
@@ -130,10 +130,10 @@ def group_colors(
 ) -> list[str]:
     """Return each group's colour: the one given for it, or the theme's for its position.
 
-    The theme's series colours are used without the reds and greens, which mean bad and
-    good on other waterfalls, unless nothing else is left.
+    The theme's series colours are used without the reds and greens, unless nothing else
+    is left.
     """
-    neutral = tuple(color for color in theme.series_palette if not _reads_as_verdict(color))
+    neutral = tuple(color for color in theme.series_palette if not _is_red_or_green(color))
     theme = replace(theme, series_palette=neutral or theme.series_palette)
     return [series_color(name, index, colors, theme) for index, name in enumerate(names)]
 
@@ -225,7 +225,10 @@ def _arrow(
         f"{across:.2f} {along:.2f}" if vertical else f"{along:.2f} {across:.2f}"
         for across, along in points
     )
+    # Over a wider stroke in the background's colour, so that it shows on any bar.
     return (
+        f'<path d="M{path}" fill="none" stroke="{_attr(theme.surface)}" stroke-width="3.25" '
+        'stroke-linecap="square"/>'
         f'<path class="ct-wf-arrow" d="M{path}" fill="none" stroke="{_attr(theme.text)}" '
         'stroke-width="1.25"/>'
     )
@@ -334,7 +337,9 @@ def _grouped_rows(
             )
             parts.append(_arrow(bar, domain, project, y, thickness, theme, vertical=False))
             if bar.interval is not None:
-                parts.append(_whisker(bar.interval, domain, project, y, thickness, theme))
+                parts.append(
+                    _whisker(bar.interval, domain, project, y, thickness, theme, outline=True)
+                )
             parts.append(
                 _text(
                     width,
@@ -413,13 +418,19 @@ def _grouped_columns(
     centres = [gutter + (index + 0.5) * column for index in range(count)]
     offsets = [(group - (groups - 1) / 2) * slot for group in range(groups)]
 
+    # Values are outlined in the background's colour, to stay readable across a connector.
+    outline = (
+        f' paint-order="stroke" stroke="{_attr(theme.surface)}" stroke-width="3" '
+        'stroke-linejoin="round"'
+    )
+
     parts = _draw_legend(chips, colors, gutter, theme)
     rule_x = gutter + (count - 1) * column
     rule_bottom = plot_bottom + _VERTICAL_LABEL_BAND - 4
     parts.append(_line(rule_x, chips.height, rule_x, rule_bottom, theme.rule))
     parts.append(_line(gutter, project(0.0), width - 2, project(0.0), theme.axis))
     parts += _left_axis(ticks, domain, project, gutter, theme)
-    # Connectors cross the other groups' bars, so they go underneath.
+    # Connectors cross the other groups' bars and values, so they go underneath.
     for group, row, following, at in _joints(layout, groups):
         y, offset = project(at), offsets[group]
         start = centres[row] + offset + thickness / 2
@@ -438,7 +449,16 @@ def _grouped_columns(
             parts.append(_arrow(bar, domain, project, x, thickness, theme, vertical=True))
             if bar.interval is not None:
                 parts.append(
-                    _whisker(bar.interval, domain, project, x, thickness, theme, vertical=True)
+                    _whisker(
+                        bar.interval,
+                        domain,
+                        project,
+                        x,
+                        thickness,
+                        theme,
+                        vertical=True,
+                        outline=True,
+                    )
                 )
             reach = _reach(bar)[1]
             above = _CLIP_MARGIN if reach > domain[1] else 0
@@ -450,7 +470,7 @@ def _grouped_columns(
                     _value_color(bar, theme),
                     anchor="middle",
                     size=_COLUMN_FONT,
-                    style=_weight(bar),
+                    style=_weight(bar) + outline,
                 )
             )
         named = next(bar for bar in row.bars if bar is not None)
@@ -671,8 +691,7 @@ def waterfall_multi(
         Subtotal label to the step it follows, in every group of a dataframe.
     series_colors
         Colours by group. A group left out takes the theme's series colour for its
-        position; reds and greens are skipped because they mean bad and good on other
-        waterfalls.
+        position, skipping reds and greens.
     observed_total
         Measured total change by group; a group left out has none. A gap from the sum of
         the group's steps that does not format to zero under `fmt` becomes a residual bar.

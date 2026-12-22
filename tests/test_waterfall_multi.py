@@ -229,6 +229,107 @@ def test_arrows_point_where_each_step_ends(orientation):
     assert directions == [True, False, False, True]
 
 
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_values_bars_and_connectors_with_a_residual_in_one_group(orientation):
+    domain = (-5.0, 15.0)
+    fills = dict(zip(NAMES, ("#111111", "#222222"), strict=True))
+    svg = waterfall_multi(
+        GROUPS,
+        observed_total={NAMES[1]: 4.0},
+        domain=domain,
+        series_colors=fills,
+        orientation=orientation,
+        fmt=FMT,
+    )
+    root = ET.fromstring(svg)  # noqa: S314 - generated SVG
+    flat = orientation == "horizontal"
+    # Values run along one axis of the canvas, rows or columns across the other.
+    along, across = ("x", "y") if flat else ("y", "x")
+    length, breadth = ("width", "height") if flat else ("height", "width")
+    axis = next(
+        el
+        for el in root.iter()
+        if el.tag.endswith("}line")
+        and el.get("stroke-width") == "0.75"
+        and el.get(f"{across}1") == el.get(f"{across}2")
+    )
+    near, far = sorted((float(axis.attrib[f"{along}1"]), float(axis.attrib[f"{along}2"])))
+
+    def value_at(pixel: float) -> float:
+        share = (pixel - near) / (far - near) if flat else (far - pixel) / (far - near)
+        return domain[0] + share * (domain[1] - domain[0])
+
+    values = {
+        float(el.attrib[across]) - (3.5 if flat else 0.0): "".join(el.itertext())
+        for el in root.iter()
+        if el.tag.endswith("}text") and el.get("font-size") == ("10" if flat else "9.5")
+    }
+    bars = [
+        (
+            bar.get("fill"),
+            float(bar.attrib[across]) + float(bar.attrib[breadth]) / 2,
+            float(bar.attrib[along]),
+            float(bar.attrib[along]) + float(bar.attrib[length]),
+        )
+        for bar in _classed(svg, "ct-wf-bar")
+    ]
+    first, second = fills.values()
+    expected = [
+        (first, 0.0, 5.2, "+5.2"),
+        (second, 0.0, 2.0, "+2.0"),
+        (first, 5.2, 9.3, "+4.1"),
+        (second, 1.2, 2.0, "-0.8"),
+        (first, 7.7, 9.3, "-1.6"),
+        (second, 1.2, 3.1, "+1.9"),
+        (first, 7.7, 8.4, "+0.7"),
+        (second, 3.1, 3.4, "+0.3"),
+        (second, 3.4, 4.0, "+0.6"),
+        (first, 0.0, 8.4, "+8.4"),
+        (second, 0.0, 4.0, "+4.0"),
+    ]
+    assert len(values) == len(bars) == len(expected)
+    for (fill, centre, start, end), (color, low, high, text) in zip(bars, expected, strict=True):
+        assert fill == color
+        assert sorted((value_at(start), value_at(end))) == pytest.approx([low, high], abs=0.05)
+        assert next(v for at, v in values.items() if at == pytest.approx(centre, abs=0.02)) == text
+
+    residual = bars[8][1]
+    through = [
+        line
+        for line in _classed(svg, "ct-wf-connector")
+        if float(line.attrib[f"{across}1"]) < residual < float(line.attrib[f"{across}2"])
+    ]
+    assert [line.get("stroke") for line in through] == [first]
+    assert value_at(float(through[0].attrib[f"{along}1"])) == pytest.approx(8.4, abs=0.05)
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_marks_stand_out_from_any_bar_and_line(orientation):
+    groups = {
+        "a": [Step("x", 3.2, interval=(2.5, 4)), Step("y", 1.0)],
+        "b": [Step("x", 3.0, interval=(2.0, 3.5)), Step("y", -1.0)],
+    }
+    svg = waterfall_multi(groups, orientation=orientation, theme=MONO)
+    drawn = [*ET.fromstring(svg)]  # noqa: S314 - generated SVG
+    marks = [
+        index
+        for index, el in enumerate(drawn)
+        if el.get("class") in ("ct-wf-whisker", "ct-wf-arrow")
+    ]
+    assert len(marks) == 6
+    for index in marks:
+        under, mark = drawn[index - 1], drawn[index]
+        assert under.get("stroke") == MONO.surface
+        assert float(under.attrib["stroke-width"]) > float(mark.attrib["stroke-width"])
+    if orientation == "vertical":
+        connectors = [i for i, el in enumerate(drawn) if el.get("class") == "ct-wf-connector"]
+        values = [i for i, el in enumerate(drawn) if el.get("font-size") == "9.5"]
+        assert min(values) > max(connectors)
+        assert {(drawn[i].get("paint-order"), drawn[i].get("stroke")) for i in values} == {
+            ("stroke", MONO.surface)
+        }
+
+
 def test_legend_shows_long_names_in_full():
     names = [
         f"{season} campaign against the {season} before it" for season in ("Spring", "Autumn")
@@ -268,6 +369,11 @@ FRAME = pl.DataFrame(_rows())
     ("data", "keywords", "message"),
     [
         (FRAME, {"label": "driver", "value": "change"}, "needs series"),
+        (
+            FRAME,
+            COLUMNS | {"series": "driver"},
+            "series and label both name column 'driver'.*different columns",
+        ),
         (GROUPS, {"series": "period"}, "series can be used only with a dataframe"),
         (GROUPS, {"tooltip": Tooltip(fields=[TooltipField("note")])}, "fields.*dataframe"),
         (STEPS, {}, "mapping of group name"),

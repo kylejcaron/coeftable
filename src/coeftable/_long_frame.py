@@ -527,6 +527,11 @@ def grouped_step_inputs(
 
     if series is None:
         raise SpecError(f"{name}: a dataframe needs series, the column of group names")
+    if series == label:
+        raise SpecError(
+            f"{name}: series and label both name column {series!r}; groups and steps must come "
+            "from different columns"
+        )
     columns = _step_columns(
         frame,
         name=name,
