@@ -81,9 +81,11 @@ def test_constant_growth_has_no_band():
 @pytest.mark.parametrize(
     ("lift", "coloured"),
     [
+        ((1.0,) * 3 + (1.5,) * 2, True),
         ((1.0,) * 4 + (1.5,) * 4, True),
         ((1.0,) * 13 + (1.5,) * 13, True),
         ((1.0,) * 12 + (1.2, 1.4) + (1.6,) * 12, True),
+        ((1.0,) * 6 + (1.2, 1.4) + (1.6,) * 5, True),
         ((1.0,) * 12 + (1.5,) + (1.0,) * 13, False),
         ((1.0,) * 6 + (4.0,) + (1.0,) * 6 + (1.5,) * 13, True),
         ((1.0,) * 9 + (1.5,) * 8 + (1.0,) * 9, False),
@@ -91,7 +93,8 @@ def test_constant_growth_has_no_band():
         ((1.0,) * 26, False),
     ],
     ids=[
-        *("jump_8_periods", "jump_26_periods", "jump_over_3"),
+        *("jump_5_periods", "jump_8_periods", "jump_26_periods"),
+        *("jump_over_3_of_26", "jump_over_3_of_13"),
         *("spike_that_comes_back", "spike_then_jump", "two_switches"),
         *("three_switches", "none"),
     ],
@@ -106,20 +109,34 @@ def test_a_jump_is_not_usual_movement(lift, coloured):
         assert (lower > 0.0 or upper < 0.0) is coloured
 
 
-def test_equal_jumps_are_judged_alike_at_any_scale():
-    # 14 jumps of the same size are more than a quarter of the 52 changes. Leaving out only
-    # some of them would let rounding pick which, and so the band.
-    levels = [100.0]
-    for index in range(52):
-        levels.append(levels[-1] * (1.1 if index % 4 == 0 else 1 / 1.1 if index == 5 else 1.0))
+# 14 jumps of the same size, more than a quarter of the 52 changes: leaving out only some of
+# them would let rounding pick which.
+_MANY_EQUAL_JUMPS = [100.0]
+for _index in range(52):
+    _factor = 1.1 if _index % 4 == 0 else 1 / 1.1 if _index == 5 else 1.0
+    _MANY_EQUAL_JUMPS.append(_MANY_EQUAL_JUMPS[-1] * _factor)
+# 100 to 152, then 153 to 102: a rise and a fall equally far from the median, of which
+# only one stands apart. Testing whichever rounding puts first would decide the colour.
+_UP_AND_DOWN = [100.0] * 8 + [152.0, 152.0, 151.0, 151.0, 153.0, 153.0, 153.0]
+_UP_AND_DOWN += [102.0, 102.0, 102.0, 102.0, 104.0, 103.0, 102.0, 103.0, 103.0, 103.0, 103.0]
+
+
+@pytest.mark.parametrize(
+    "levels", [_MANY_EQUAL_JUMPS, _UP_AND_DOWN], ids=["over_a_quarter", "up_and_down"]
+)
+def test_equal_jumps_are_judged_alike_at_any_scale(levels):
     expected = endpoint_interval(levels)
-    for scale in (0.007, 0.3, 3.0, 1e6):
+    for scale in (0.007, 0.3, 0.37, 3.0, 1e6):
         assert endpoint_interval([level * scale for level in levels]) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("spike", [0.3, 0.36], ids=["flat", "spike"])
-def test_rounding_noise_in_a_flat_series_is_not_a_change(spike):
-    _, lower, upper = endpoint_interval((0.3, 0.3, 0.3, 0.3, spike, 0.3, 0.1 + 0.2, 0.1 + 0.2))
+@pytest.mark.parametrize(
+    "levels",
+    [(0.3,) * 6 + (0.1 + 0.2,) * 2, (0.3,) * 4 + (0.36,) + (0.1 + 0.2,) * 5],
+    ids=["flat", "spike"],
+)
+def test_rounding_noise_in_a_flat_series_is_not_a_change(levels):
+    _, lower, upper = endpoint_interval(levels)
     assert lower < 0.0 < upper
 
 

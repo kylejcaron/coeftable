@@ -1643,14 +1643,19 @@ in the example above.
 
 A jump that stands clearly apart from the child's other changes does not count
 as usual movement, so a launch that lifts a steady metric shows. A metric that
-switches between levels is coloured when it ends on a different level from where
-it started. Finding a jump takes some history to compare with. With 4 periods or
-fewer, a single jump is muted. With fewer than about 13, a change that builds up
-over two or three periods is usually muted too.
+switches levels a few times is usually coloured when it ends on a different
+level from where it started. When it switches often, the switches count as usual
+movement and it is muted.
+
+Finding a jump takes some history to compare with. With 4 periods or fewer, a
+single jump is muted. With fewer than about 13, a change that builds up over two
+or three periods is usually muted too.
 
 This band is a rule of thumb, not a confidence interval or a statistical test.
-It makes no allowance for seasonality, and a seasonal swing inside the window
-widens the band. To compare with the same week a year earlier, use a
+It makes no allowance for seasonality. A gradual seasonal swing usually widens
+the band, but a sudden one, such as a December peak or a weekend dip, can be
+coloured as a change. So start and end the window at comparable points, such as
+the same weekday or month. To compare with the same week a year earlier, use a
 [`DriverWaterfall`](#from-a-driver-tree-experimental) of just those two periods.
 It has no usual movement to compare with, so its colours only show which way
 each part moved. In a metric that drifts, a real change is often muted over a

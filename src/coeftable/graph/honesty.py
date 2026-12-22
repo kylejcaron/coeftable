@@ -16,7 +16,8 @@ import math
 import statistics
 import sys
 from collections.abc import Sequence
-from itertools import pairwise
+from functools import partial
+from itertools import pairwise, takewhile
 
 from coeftable.errors import SpecError
 
@@ -226,22 +227,27 @@ def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
     nearest = sorted(range(count), key=distances.__getitem__)
     most_apart = max(1, int(count * _MAX_APART_SHARE))
     fewest_usual = max(_MIN_USUAL_CHANGES, count - most_apart)
+
+    def equally_far(one: int, other: int) -> bool:
+        return _is_effectively_constant((distances[one], distances[other]))
+
     # Running mean and sum of squares of the `size` nearest changes.
     mean = squares = 0.0
     for size, index in enumerate(nearest):
+        weight = size / (size + 1)
+        # Rounding orders changes that are equally far out, so they are left out together,
+        # and only if the one nearest to the mean stands apart.
+        if size >= fewest_usual and not equally_far(index, nearest[size - 1]):
+            tied = takewhile(partial(equally_far, index), nearest[size:])
+            closest = min((changes[position] for position in tied), key=lambda c: abs(c - mean))
+            # Rounding noise in otherwise equal changes does not stand apart.
+            if not _is_effectively_constant((closest, mean)):
+                unexplained = squares / (squares + (closest - mean) ** 2 * weight)
+                if _is_rarer(unexplained, size - 1, _APART_LEVEL / (size + 1)):
+                    return frozenset(nearest[size:])
         gap = changes[index] - mean
-        grown = squares + gap * gap * size / (size + 1)
-        if (
-            size >= fewest_usual
-            # Rounding noise in otherwise equal changes is not a gap.
-            and not _is_effectively_constant((changes[index], mean))
-            and _is_rarer(squares / grown, size - 1, _APART_LEVEL / (size + 1))
-            # Of changes equally far out, all or none are left out: rounding orders them.
-            and not _is_effectively_constant((distances[index], distances[nearest[size - 1]]))
-        ):
-            return frozenset(nearest[size:])
         mean += gap / (size + 1)
-        squares = grown
+        squares += gap * gap * weight
     return frozenset()
 
 
