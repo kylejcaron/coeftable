@@ -50,6 +50,7 @@ from coeftable._waterfall_svg import (
     _clipped_sides,
     _column_bar,
     _column_labels,
+    _column_value,
     _ColumnText,
     _connector,
     _Drawing,
@@ -490,10 +491,12 @@ def _grouped_columns(
             above = _CLIP_MARGIN if reach > domain[1] else 0
             value_y = project(_clamp(reach, domain)) - above - 4
             text = _value_text(bar, fmt, level=False, room=value_room, font=_COLUMN_FONT)
-            values.append(_ColumnText(x, value_y, text, bar.kind in _CLOSING_KINDS))
+            closing = bar.kind in _CLOSING_KINDS
+            value = _column_value(x, value_y, text, _COLUMN_FONT, width, bold=closing)
+            values.append(value)
             parts.append(
                 _text(
-                    x,
+                    value.x,
                     value_y,
                     text,
                     _value_color(bar, theme),

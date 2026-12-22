@@ -236,6 +236,15 @@ def test_vertical_draws_wide_values_that_do_not_overlap(values, suffix, width, t
     assert total in _texts(_root(waterfall(steps, fmt=fmt, orientation="vertical", width=width)))
 
 
+def test_vertical_keeps_a_wide_total_inside_the_canvas():
+    # At 11px in the macOS system font the bold "+889\u4e07\u5186" is 51 px wide.
+    steps = [Step("Traffic", 888), Step("Price", 1)]
+    fmt = Number(decimals=0, suffix="\u4e07\u5186")
+    root = _root(waterfall(steps, fmt=fmt, orientation="vertical", width=176))
+    (total,) = [el for el in root.iter() if el.text == "+889\u4e07\u5186"]
+    assert float(total.attrib["x"]) + 51 / 2 <= 176.7
+
+
 def test_vertical_refuses_wide_values_that_would_overlap():
     # Each column is 39 px wide, and "+888%" and the bold "+898%" about 41 px.
     steps = [Step(f"Step {index}", value) for index, value in enumerate((8, 6, -4, 888))]

@@ -392,13 +392,16 @@ class _ColumnText(NamedTuple):
     text: str
     bold: bool
 
+    def width(self, font: float) -> float:
+        """Return its estimated width in px."""
+        return _text_width(self.text, font, bold=self.bold * _SEMIBOLD)
+
 
 def _overlap(a: _ColumnText, b: _ColumnText, font: float) -> float:
     """Return the px by which `a` runs into `b`, the next text to its right."""
     if abs(a.y - b.y) >= _DIGIT_HEIGHT * font:
         return 0.0
-    sizes = [_text_width(c.text, font, bold=c.bold * _SEMIBOLD) for c in (a, b)]
-    return sum(sizes) / 2 - (b.x - a.x)
+    return (a.width(font) + b.width(font)) / 2 - (b.x - a.x)
 
 
 def _column_labels(
@@ -416,13 +419,21 @@ def _column_labels(
     for right in range(1, len(shown)):
         pair = shown[right - 1 : right + 1]
         while _overlap(*pair, _LABEL_FONT) > _SLIGHT:
-            at = max((0, 1), key=lambda i: _text_width(pair[i].text, _LABEL_FONT))
+            at = 0 if pair[0].width(_LABEL_FONT) >= pair[1].width(_LABEL_FONT) else 1
             if len(pair[at].text) == 1:
                 break
             shorter = _cut(labels[right - 1 + at], len(pair[at].text) - 1)
             pair[at] = pair[at]._replace(text=shorter)
         shown[right - 1 : right + 1] = pair
     return [label.text for label in shown]
+
+
+def _column_value(
+    x: float, y: float, text: str, font: float, width: int, *, bold: bool
+) -> _ColumnText:
+    """Centre a value on `x`, or left of it where the canvas would visibly cut it off."""
+    value = _ColumnText(x, y, text, bold)
+    return value._replace(x=min(x, width + _SLIGHT - value.width(font) / 2))
 
 
 def _check_values(values: Sequence[_ColumnText], font: float, width: int) -> None:
@@ -797,9 +808,8 @@ def _vertical(
     value_room = column - _VALUE_GAP
     bar_width = max(int(column * 0.6), 1)
     centres = [gutter + (index + 0.5) * column for index in range(count)]
-    labels = _column_labels(
-        bars, centres, _labels(layout, fmt, value_room, _VALUE_GAP), value_room, width
-    )
+    labels = _labels(layout, fmt, value_room, _VALUE_GAP)
+    labels = _column_labels(bars, centres, labels, value_room, width)
     values: list[_ColumnText] = []
 
     parts: list[str] = []
@@ -821,10 +831,11 @@ def _vertical(
         value_y = project(_clamp(reach, domain)) - (_CLIP_MARGIN if reach > high else 0) - 4
         closing = bar.kind in _CLOSING_KINDS
         text = _value_text(bar, fmt, level=level, room=value_room)
-        values.append(_ColumnText(centre, value_y, text, closing))
+        value = _column_value(centre, value_y, text, _LABEL_FONT, width, bold=closing)
+        values.append(value)
         parts.append(
             _text(
-                centre,
+                value.x,
                 value_y,
                 text,
                 _value_color(bar, theme),
