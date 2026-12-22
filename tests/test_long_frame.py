@@ -216,7 +216,7 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
                 ROWS
                 | {
                     "driver": pd.arrays.ArrowExtensionArray(
-                        pa.array(["a", None, "c"]).dictionary_encode("encode")
+                        pa.chunked_array([["a", None, "c"]]).dictionary_encode("encode")
                     )
                 }
             ),
@@ -262,6 +262,7 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
         "null-value",
         "null-draw-id",
         "encoded-nan-label",
+        "arrow-pandas-null-label",
         "encoded-null-draw-id",
         "text-value",
         "boolean-value",
