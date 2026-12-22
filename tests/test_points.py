@@ -292,16 +292,21 @@ def test_iterators_draw_as_lists(draw):
     assert draw(iter) == draw(list)
 
 
-def _numpy_forest(at):
+@pytest.mark.filterwarnings("ignore:The 'generic' unit:DeprecationWarning")
+def test_numpy_time_forest_draws_its_marker():
     times: list[Any] = [np.datetime64(month, "ns") for month in MONTHS[:3]]
     low, mid, high = times
-    options: Any = {"domain": (low, high), "ref": low, "annotations": [_rule(at)]}
-    return forest_bar(mid, low, high, color="#111111", theme=DEFAULT, **options)
-
-
-@pytest.mark.filterwarnings("ignore:The 'generic' unit:DeprecationWarning")
-def test_numpy_time_forest_draws_numpy_time_markers():
-    assert 'stroke-opacity="1.00"' in _numpy_forest(np.datetime64(MONTHS[1], "ns"))
+    svg = forest_bar(
+        mid,
+        low,
+        high,
+        domain=(low, high),
+        ref=low,
+        color="#111111",
+        theme=DEFAULT,
+        annotations=[_rule(mid)],
+    )
+    assert 'stroke-opacity="1.00"' in svg
 
 
 AWARE = [datetime(2026, m, 1, tzinfo=UTC) for m in (1, 2, 3, 4)]
@@ -342,7 +347,7 @@ MIXED = [1.0, date(2026, 1, 1)]
             r"^Trend: annotations\[0\]\.at is a date, but the y-axis takes numbers",
         ),
         (
-            lambda: sparkline_bar([0, 1], Y[:2], annotations=[_rule(LAUNCH, "y")]),
+            lambda: sparkline_bar([0, 1], Y[:2], annotations=[_rule(NUMPY_LAUNCH, "y")]),
             r"^sparkline_bar: annotations\[0\]\.at is a date, but the y-axis takes numbers",
         ),
         (lambda: _forest(annotations=[_rule(LAUNCH)]), r"^forest_bar:.* x-axis takes numbers"),
@@ -378,14 +383,6 @@ MIXED = [1.0, date(2026, 1, 1)]
         (
             lambda: sparkline_multi([_trace(MONTHS)], ref=NUMPY_LAUNCH),
             r"^sparkline_multi: ref is a date, but the y-axis takes numbers",
-        ),
-        (
-            lambda: _forest(annotations=[_rule(NUMPY_LAUNCH)]),
-            r"^forest_bar:.* x-axis takes numbers",
-        ),
-        (
-            lambda: _numpy_forest(LAUNCH),
-            r"^forest_bar: annotations\[0\]\.at is a date, but the x-axis takes numpy times",
         ),
         (
             lambda: sparkline_bar(MONTHS[:3], Y),

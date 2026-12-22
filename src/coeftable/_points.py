@@ -38,14 +38,14 @@ class PlacedX(NamedTuple):
     temporal: bool
 
 
-def is_numpy_time(kind: type) -> bool:
+def _is_numpy_time(kind: type) -> bool:
     """Return True for numpy's datetime64, by name because numpy may not be installed."""
     return kind.__name__ == "datetime64"
 
 
 def _from_numpy(value: Any) -> Any:
     """Return a numpy datetime64 as a datetime or date, or None for its NaT."""
-    return value.astype("datetime64[us]").item() if is_numpy_time(type(value)) else value
+    return value.astype("datetime64[us]").item() if _is_numpy_time(type(value)) else value
 
 
 def is_missing_x(value: object) -> bool:
@@ -63,50 +63,29 @@ def is_date(value: object) -> bool:
 def _is_plain(kind: type) -> bool:
     """Return True for None and number types, which are positions already."""
     # numpy gives datetime64 a `__float__`, but it is not a number of seconds.
-    return kind is type(None) or (hasattr(kind, "__float__") and not is_numpy_time(kind))
+    return kind is type(None) or (hasattr(kind, "__float__") and not _is_numpy_time(kind))
 
 
-def _coordinates(mark: ResolvedAnnotation) -> tuple[tuple[str, Any], ...]:
-    """Return the name and value of each position of `mark`."""
-    if isinstance(mark, ResolvedRule):
-        return (("at", mark.at),)
-    return (("start", mark.start), ("end", mark.end))
-
-
-def _refuse_date(
-    value: object, label: str, *, axis: str, name: str, takes: str = "numbers"
-) -> None:
-    if isinstance(value, date) or is_numpy_time(type(value)):
-        raise SpecError(f"{name}: {label} is a date, but the {axis}-axis takes {takes}")
-
-
-def _refuse_dates(
+def _marker_positions(
     annotations: Sequence[ResolvedAnnotation],
-    *,
-    axes: Sequence[str],
-    name: str,
-    numpy_x: bool = False,
-) -> None:
+) -> Iterator[tuple[str, str, Any]]:
+    """Yield the axis, name and value of each marker position."""
     for index, mark in enumerate(annotations):
-        if mark.axis not in axes:
-            continue
-        takes_numpy = numpy_x and mark.axis == "x"
-        for field, value in _coordinates(mark):
-            if takes_numpy and is_numpy_time(type(value)):
-                continue
-            _refuse_date(
-                value,
-                f"annotations[{index}].{field}",
-                axis=mark.axis,
-                name=name,
-                takes="numpy times" if takes_numpy else "numbers",
-            )
+        if isinstance(mark, ResolvedRule):
+            yield mark.axis, f"annotations[{index}].at", mark.at
+        else:
+            yield mark.axis, f"annotations[{index}].start", mark.start
+            yield mark.axis, f"annotations[{index}].end", mark.end
 
 
-def refuse_date_marks(
-    annotations: Sequence[ResolvedAnnotation], *, name: str, numpy_x: bool = False
-) -> None:
+def _date_refused(label: str, *, axis: str, name: str) -> SpecError:
+    return SpecError(f"{name}: {label} is a date, but the {axis}-axis takes numbers")
+
+
+def refuse_date_marks(annotations: Sequence[ResolvedAnnotation], *, name: str) -> None:
     """Refuse markers at dates on a plot whose axes take numbers.
+
+    numpy times are left alone: a forest whose own range is numpy times can draw them.
 
     Parameters
     ----------
@@ -114,15 +93,21 @@ def refuse_date_marks(
         The plot's markers.
     name
         The surface to name in errors.
-    numpy_x
-        Whether the x-axis holds numpy times instead, so that markers on it may too.
 
     Raises
     ------
     SpecError
-        When a marker position is a date, other than a numpy time that `numpy_x` allows.
+        When any marker position is a `date` or `datetime`.
     """
-    _refuse_dates(annotations, axes=("x", "y"), name=name, numpy_x=numpy_x)
+    for axis, label, value in _marker_positions(annotations):
+        if isinstance(value, date):
+            raise _date_refused(label, axis=axis, name=name)
+
+
+def _refuse_y_date(value: object, label: str, *, name: str) -> None:
+    """Refuse a date or numpy time on the y-axis of a sparkline."""
+    if isinstance(value, date) or _is_numpy_time(type(value)):
+        raise _date_refused(label, axis="y", name=name)
 
 
 def refuse_date_range(domain: tuple[float, float] | None, ref: float | None, *, name: str) -> None:
@@ -142,8 +127,8 @@ def refuse_date_range(domain: tuple[float, float] | None, ref: float | None, *, 
     """
     if domain is not None:
         for index, value in enumerate(domain):
-            _refuse_date(value, f"domain[{index}]", axis="y", name=name)
-    _refuse_date(ref, "ref", axis="y", name=name)
+            _refuse_y_date(value, f"domain[{index}]", name=name)
+    _refuse_y_date(ref, "ref", name=name)
 
 
 def _kind(value: Any) -> _Kind | None:
@@ -165,10 +150,9 @@ def _sources(
         yield (f"traces[{line}].x[{{}}]" if len(xs) > 1 else "x[{}]"), x, True
     if x_domain is not None:
         yield "x_domain[{}]", x_domain, False
-    for index, mark in enumerate(annotations):
-        if mark.axis == "x":
-            for field, value in _coordinates(mark):
-                yield f"annotations[{index}].{field}", (value,), False
+    for axis, label, value in _marker_positions(annotations):
+        if axis == "x":
+            yield label, (value,), False
 
 
 def _has_dates(
@@ -274,15 +258,16 @@ def place_x(
     # Each is read more than once, so an iterator is kept as a tuple.
     annotations = tuple(annotations)
     x_domain = None if x_domain is None else tuple(x_domain)
-    _refuse_dates(annotations, axes=("y",), name=name)
     kinds: set[type] = set()
     for x in xs:
         kinds.update(map(type, x))
     if x_domain is not None:
         kinds.update(map(type, x_domain))
-    for mark in annotations:
-        if mark.axis == "x":
-            kinds.update(type(value) for _, value in _coordinates(mark))
+    for axis, label, value in _marker_positions(annotations):
+        if axis == "x":
+            kinds.add(type(value))
+        else:
+            _refuse_y_date(value, label, name=name)
     if all(map(_is_plain, kinds)):
         return PlacedX(list(xs), x_domain, annotations, temporal)
 
