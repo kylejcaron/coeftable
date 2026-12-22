@@ -38,20 +38,32 @@ class PlacedX(NamedTuple):
     temporal: bool
 
 
-def _missing(value: Any) -> bool:
-    """Return True for None, NaN and the missing values of pandas columns."""
+def is_numpy_time(kind: type) -> bool:
+    """Return True for numpy's datetime64, by name because numpy may not be installed."""
+    return kind.__name__ == "datetime64"
+
+
+def _from_numpy(value: Any) -> Any:
+    """Return a numpy datetime64 as a datetime or date, or None for its NaT."""
+    return value.astype("datetime64[us]").item() if is_numpy_time(type(value)) else value
+
+
+def is_missing_x(value: object) -> bool:
+    """Return True for None, NaN and the missing values of numpy arrays and pandas columns."""
+    value = _from_numpy(value)
     return is_missing(value) or type(value).__name__ in ("NaTType", "NAType")
 
 
 def is_date(value: object) -> bool:
-    """Return True for a date or datetime. pandas `NaT` is a datetime, but holds no date."""
-    return isinstance(value, date) and not _missing(value)
+    """Return True for a date, a datetime or a numpy datetime64 that is not missing."""
+    # pandas NaT is a datetime, but holds no date.
+    return isinstance(_from_numpy(value), date) and not is_missing_x(value)
 
 
 def _is_plain(kind: type) -> bool:
     """Return True for None and number types, which are positions already."""
     # numpy gives datetime64 a `__float__`, but it is not a number of seconds.
-    return kind is type(None) or (hasattr(kind, "__float__") and kind.__name__ != "datetime64")
+    return kind is type(None) or (hasattr(kind, "__float__") and not is_numpy_time(kind))
 
 
 def _coordinates(mark: ResolvedAnnotation) -> tuple[tuple[str, Any], ...]:
@@ -61,6 +73,11 @@ def _coordinates(mark: ResolvedAnnotation) -> tuple[tuple[str, Any], ...]:
     return (("start", mark.start), ("end", mark.end))
 
 
+def _refuse_date(value: object, label: str, *, axis: str, name: str) -> None:
+    if isinstance(value, date) or is_numpy_time(type(value)):
+        raise SpecError(f"{name}: {label} is a date, but the {axis}-axis takes numbers")
+
+
 def _refuse_dates(
     annotations: Sequence[ResolvedAnnotation], *, axes: Sequence[str], name: str
 ) -> None:
@@ -68,11 +85,7 @@ def _refuse_dates(
         if mark.axis not in axes:
             continue
         for field, value in _coordinates(mark):
-            if isinstance(value, date):
-                raise SpecError(
-                    f"{name}: annotations[{index}].{field} is a date, but the "
-                    f"{mark.axis}-axis takes numbers"
-                )
+            _refuse_date(value, f"annotations[{index}].{field}", axis=mark.axis, name=name)
 
 
 def refuse_date_marks(annotations: Sequence[ResolvedAnnotation], *, name: str) -> None:
@@ -91,6 +104,27 @@ def refuse_date_marks(annotations: Sequence[ResolvedAnnotation], *, name: str) -
         When any marker position is a date.
     """
     _refuse_dates(annotations, axes=("x", "y"), name=name)
+
+
+def refuse_date_range(domain: tuple[float, float] | None, ref: float | None, *, name: str) -> None:
+    """Refuse a date in the y range `domain` or the reference value `ref`.
+
+    Parameters
+    ----------
+    domain, ref
+        The given y range and reference value, or None.
+    name
+        The surface to name in errors.
+
+    Raises
+    ------
+    SpecError
+        When either holds a date.
+    """
+    if domain is not None:
+        for index, value in enumerate(domain):
+            _refuse_date(value, f"domain[{index}]", axis="y", name=name)
+    _refuse_date(ref, "ref", axis="y", name=name)
 
 
 def _kind(value: Any) -> _Kind | None:
@@ -132,7 +166,8 @@ def _has_dates(
     found: dict[_Kind, tuple[str, bool]] = {}
     for template, values, in_x in _sources(xs, x_domain, annotations):
         for index, value in enumerate(values):
-            if _missing(value):
+            value = _from_numpy(value)
+            if is_missing_x(value):
                 if in_x:
                     continue
                 raise SpecError(f"{name}: {template.format(index)} is missing")
@@ -164,7 +199,8 @@ def _has_dates(
 
 
 def _position(value: Any) -> Any:
-    if _missing(value):
+    value = _from_numpy(value)
+    if is_missing_x(value):
         return None
     return _epoch_seconds(value) if isinstance(value, date) else value
 
@@ -188,6 +224,7 @@ def place_x(
     """Turn dates in a plot's x values, x range and x-axis markers into positions.
 
     A date becomes seconds since 1970 in UTC, and a plain `date` means midnight there.
+    A numpy datetime64 is a time without a time zone.
     Numbers come back as the objects given, after one scan of their types.
 
     Parameters
@@ -215,6 +252,9 @@ def place_x(
         marker on the y-axis is at a date; when the range is out of order; or when a
         value is neither a number nor a date.
     """
+    # Each is read more than once, so an iterator is kept as a tuple.
+    annotations = tuple(annotations)
+    x_domain = None if x_domain is None else tuple(x_domain)
     _refuse_dates(annotations, axes=("y",), name=name)
     kinds: set[type] = set()
     for x in xs:
@@ -225,7 +265,7 @@ def place_x(
         if mark.axis == "x":
             kinds.update(type(value) for _, value in _coordinates(mark))
     if all(map(_is_plain, kinds)):
-        return PlacedX(list(xs), x_domain, tuple(annotations), temporal)
+        return PlacedX(list(xs), x_domain, annotations, temporal)
 
     temporal = _has_dates(xs, x_domain, annotations, name=name, temporal=temporal) or temporal
     if x_domain is not None:

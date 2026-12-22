@@ -13,7 +13,14 @@ from typing import Literal, Protocol, cast, runtime_checkable
 from narwhals.typing import IntoDataFrame
 
 from coeftable._long_frame import step_inputs
-from coeftable._points import PlacedX, fit_ranges, is_date, place_x, refuse_date_marks
+from coeftable._points import (
+    PlacedX,
+    fit_ranges,
+    is_date,
+    is_missing_x,
+    place_x,
+    refuse_date_marks,
+)
 from coeftable._waterfall_svg import _emitter_layout, render_waterfall
 from coeftable.annotations import (
     Axis,
@@ -94,6 +101,12 @@ def _require_finite_number(value: object, *, name: str, optional: bool = False) 
         raise SpecError(f"{name} must be a number, got {type(value).__name__}")
     if not math.isfinite(value):
         raise SpecError(f"{name} must be finite")
+
+
+def _require_position(value: object, *, name: str) -> None:
+    """Require a finite number, saying that a date would do too."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise SpecError(f"{name} must be a finite number or a date, got {value!r}")
 
 
 def _require_callable(value: object, *, name: str, optional: bool = False) -> None:
@@ -228,8 +241,8 @@ class Event:
         _require_nonempty_str(self.label, name="Event.label")
         _require_str(self.color, name="Event.color")
         _require_member(self.dash, _DASHES, name="Event.dash")
-        if not is_date(self.at):
-            _require_finite_number(self.at, name="Event.at", optional=True)
+        if self.at is not None and not is_date(self.at):
+            _require_position(self.at, name="Event.at")
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,7 +358,7 @@ def _canonical_x_domain(value: object, *, name: str) -> tuple[float | date, floa
         return _canonical_domain(values, name=name)
     for index, item in enumerate(values):
         if not is_date(item):
-            _require_finite_number(item, name=f"{name}[{index}]")
+            _require_position(item, name=f"{name}[{index}]")
     return cast("tuple[float | date, float | date]", values)
 
 
@@ -359,7 +372,11 @@ def _validate_series(
         if allow_dates and is_date(value):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            kind = "a finite number or missing" if allow_missing else "a finite number"
+            kind = "a finite number"
+            if allow_missing:
+                kind = "a finite number or missing"
+            elif allow_dates and not is_missing_x(value):
+                kind = "a finite number or a date"
             raise SpecError(f"{item_name} must be {kind}")
         if allow_missing and is_missing(cast(float | None, value)):
             continue
@@ -379,8 +396,8 @@ def _svg_height(svg: str, *, name: str) -> int:
 class Trend(Region):
     """A line plot with optional axes, uncertainty ribbon and value inspection.
 
-    ``x`` holds numbers, or dates and datetimes, which give the plot a date axis and
-    date tooltips::
+    ``x`` holds numbers, or dates, datetimes or numpy times, which give the plot a date
+    axis and date tooltips::
 
         Trend(x=[date(2026, 1, 1), date(2026, 2, 1)], y=[1.0, 1.2])
 

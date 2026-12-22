@@ -33,7 +33,9 @@ LAUNCH = date(2026, 2, 14)
 LAUNCH_SECONDS = (LAUNCH - date(1970, 1, 1)).total_seconds()
 Y, LO, HI = [1.0, 1.4, 1.2, 1.9], [0.8, 1.1, 1.0, 1.5], [1.2, 1.7, 1.4, 2.3]
 NAT: Any = pd.NaT
-DATETIME64: Any = np.array(MONTHS, "datetime64[D]")
+TEXT: Any = "2026-01"
+NUMPY_LAUNCH: Any = np.datetime64(LAUNCH)
+DATE_RANGE: Any = (LAUNCH, 3.0)
 BY_DATE = Tooltip(x_fmt=lambda s: datetime.fromtimestamp(s, UTC).strftime("%Y-%m-%d %H:%M:%S"))
 
 
@@ -111,6 +113,22 @@ def test_functions_dates_draw_as_their_seconds():
     assert DEFAULT.axis in dated
 
 
+@pytest.mark.parametrize("unit", ["ns", "D"])
+def test_numpy_times_draw_as_dates(unit):
+    def drawn(x, at):
+        ends, marks = (x[0], x[-1]), [_rule(at), _band(at, x[-1])]
+        event = Events([Event("launch", "#4C72B0", at=at)]).rules()
+        return [
+            sparkline_bar(x, Y, x_domain=ends, annotations=marks, tooltip=Tooltip()),
+            sparkline_multi([_trace(x)], annotations=marks),
+            sparkline_axis(x_domain=ends, fmt=DateAxis(), theme=DEFAULT),
+            _html(Trend(x=x, y=Y, x_domain=ends, annotations=event, tooltip=Tooltip())),
+        ]
+
+    times: Any = np.array(MONTHS, f"datetime64[{unit}]")
+    assert drawn(times, np.datetime64(LAUNCH, unit)) == drawn(MONTHS, LAUNCH)
+
+
 def test_axis_accepts_dates():
     dated = sparkline_axis(x_domain=(MONTHS[0], MONTHS[-1]), fmt=DateAxis(), theme=DEFAULT)
     assert dated == sparkline_axis(
@@ -121,8 +139,13 @@ def test_axis_accepts_dates():
 
 @pytest.mark.parametrize(
     ("ref", "color", "marker"),
-    [(0.0, DEFAULT.favorable, None), (None, None, None), (0.0, DEFAULT.favorable, 6.0)],
-    ids=["ref", "no-ref", "y-marker"],
+    [
+        (0.0, DEFAULT.favorable, None),
+        (None, None, None),
+        (0.0, DEFAULT.favorable, (6.0, "y")),
+        (0.0, DEFAULT.favorable, (date(2026, 6, 1), "x")),
+    ],
+    ids=["ref", "no-ref", "y-marker", "x-marker"],
 )
 def test_ranges_match_the_table(ref, color, marker):
     frame = pl.DataFrame({"m": ["A"], "x": [MONTHS], "y": [Y], "lo": [LO], "hi": [HI]})
@@ -134,9 +157,9 @@ def test_ranges_match_the_table(ref, color, marker):
         ref=ref,
         show_endpoint=False,
         tooltip=Tooltip(),
-        annotations=() if marker is None else (ct.Rule(marker, axis="y"),),
+        annotations=() if marker is None else (ct.Rule(marker[0], axis=marker[1]),),
     )
-    marks = () if marker is None else (_rule(marker, axis="y"),)
+    marks = () if marker is None else (_rule(*marker),)
     expected = _plot(table.as_raw_html())
     options: dict[str, Any] = {
         "ref": ref,
@@ -219,7 +242,7 @@ def test_date_edges():
     times = [start + timedelta(days=30 * i) for i in range(4)]
     gap = sparkline_bar([times[0], times[1], None, times[3]], Y, tooltip=Tooltip())
     assert "<polyline" in gap
-    for missing in (NAT, pd.NA, float("nan")):
+    for missing in (NAT, pd.NA, float("nan"), np.datetime64("NaT", "ns")):
         x: list[Any] = [times[0], times[1], missing, times[3]]
         assert sparkline_bar(x, Y, tooltip=Tooltip()) == gap
 
@@ -250,6 +273,23 @@ def _dotplot(**options):
 
 def _axis(low, high):
     return sparkline_axis(x_domain=(low, high), fmt=Number(), theme=DEFAULT)
+
+
+@pytest.mark.parametrize(
+    "draw",
+    [
+        lambda wrap: sparkline_bar([0, 1], [1.0, 2.0], annotations=wrap([_rule(0.5)])),
+        lambda wrap: _forest(annotations=wrap([_rule(0.5)])),
+        lambda wrap: _dotplot(annotations=wrap([_rule(0.5)])),
+        lambda wrap: sparkline_bar(
+            MONTHS, Y, wrap(LO), wrap(HI), x_domain=wrap([MONTHS[0], MONTHS[-1]])
+        ),
+        lambda wrap: sparkline_multi([_trace(wrap(MONTHS), wrap(Y), show_ribbon=False)]),
+    ],
+    ids=["line-marker", "forest-marker", "dot-marker", "bounds-and-range", "points"],
+)
+def test_iterators_draw_as_lists(draw):
+    assert draw(iter) == draw(list)
 
 
 AWARE = [datetime(2026, m, 1, tzinfo=UTC) for m in (1, 2, 3, 4)]
@@ -310,12 +350,35 @@ MIXED = [1.0, date(2026, 1, 1)]
         ),
         (lambda: _axis(MONTHS[0], NAT), r"^sparkline_axis: x_domain\[1\] is missing"),
         (lambda: sparkline_bar([0, 1], Y[:2], LO[:2]), r"^sparkline_bar:.*together"),
-        (
-            lambda: sparkline_bar(DATETIME64, Y),
-            r"^sparkline_bar: x\[0\] must be a number or a date, got datetime64",
-        ),
         (lambda: Trend(x=[MONTHS[0], NAT], y=Y[:2]), r"^Trend\.x\[1\] must be a finite number"),
-        (lambda: Event("launch", "#111111", at=NAT), r"^Event\.at must be"),
+        (
+            lambda: Trend(x=[TEXT, *MONTHS[1:]], y=Y),
+            r"^Trend\.x\[0\] must be a finite number or a date",
+        ),
+        (
+            lambda: Event("launch", "#111111", at=NAT),
+            r"^Event\.at must be a finite number or a date",
+        ),
+        (
+            lambda: sparkline_bar(MONTHS, Y, domain=DATE_RANGE),
+            r"^sparkline_bar: domain\[0\] is a date, but the y-axis takes numbers",
+        ),
+        (
+            lambda: sparkline_multi([_trace(MONTHS)], ref=NUMPY_LAUNCH),
+            r"^sparkline_multi: ref is a date, but the y-axis takes numbers",
+        ),
+        (
+            lambda: _forest(annotations=[_rule(NUMPY_LAUNCH)]),
+            r"^forest_bar:.* x-axis takes numbers",
+        ),
+        (
+            lambda: sparkline_bar(MONTHS[:3], Y),
+            r"^sparkline_bar: x has 3 values and y has 4",
+        ),
+        (
+            lambda: sparkline_multi([_trace(MONTHS), _trace(MONTHS, lower=LO[:2])]),
+            r"^sparkline_multi: traces\[1\]\.x has 4 values and traces\[1\]\.lower has 2",
+        ),
         (
             lambda: _html(
                 Trend(

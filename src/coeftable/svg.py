@@ -11,7 +11,13 @@ from datetime import UTC, date, datetime
 from itertools import pairwise
 from typing import Any, Literal, NamedTuple, cast
 
-from coeftable._points import fit_ranges, place_x, refuse_date_marks
+from coeftable._points import (
+    fit_ranges,
+    is_numpy_time,
+    place_x,
+    refuse_date_marks,
+    refuse_date_range,
+)
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
 from coeftable.dotplots import DotLayout, DotValues, layout_dots, prepare_dots
 from coeftable.errors import SpecError
@@ -1145,9 +1151,12 @@ def forest_bar(
     str
         A complete ``<svg>`` element.
     """
-    refuse_date_marks(annotations, name="forest_bar")
-    extras = _tooltip_extras(tooltip, tooltip_values, size=1)
+    annotations = tuple(annotations)
     low, high = domain
+    # A forest whose own range is numpy times draws markers at numpy times.
+    if not is_numpy_time(type(low)):
+        refuse_date_marks(annotations, name="forest_bar")
+    extras = _tooltip_extras(tooltip, tooltip_values, size=1)
     plot_width = width - 2 * margin
     inner_project = _projector(domain, plot_width, inset)
 
@@ -1637,6 +1646,27 @@ def _sparkline_y_axis_fragments(
     return parts
 
 
+def _aligned_trace(trace: Trace, *, prefix: str, name: str) -> Trace:
+    """Return `trace` with iterators kept as tuples, refusing columns of unequal length."""
+    read_once: dict[str, Any] = {
+        field: tuple(values)
+        for field in ("x", "y", "lower", "upper")
+        if (values := getattr(trace, field)) is not None and not hasattr(values, "__len__")
+    }
+    if read_once:
+        trace = trace._replace(**read_once)
+    size = len(trace.x)
+    # A hidden ribbon's bounds are not drawn, so their length does not matter.
+    for field in ("y", "lower", "upper") if trace.show_ribbon else ("y",):
+        given = len(getattr(trace, field))
+        if given != size:
+            raise SpecError(
+                f"{name}: {prefix}x has {size} values and {prefix}{field} has {given}; "
+                "they must have the same length"
+            )
+    return trace
+
+
 def _draw_sparkline(
     traces: Sequence[Trace],
     *,
@@ -1662,6 +1692,11 @@ def _draw_sparkline(
 ) -> str:
     """Draw `sparkline_multi`, naming the surface `name` in errors about its input."""
     traces = tuple(traces)
+    traces = tuple(
+        _aligned_trace(trace, prefix=f"traces[{i}]." if len(traces) > 1 else "", name=name)
+        for i, trace in enumerate(traces)
+    )
+    refuse_date_range(domain, ref, name=name)
     placed = place_x([trace.x for trace in traces], x_domain, annotations, name=name)
     x_domain, domain = fit_ranges(
         placed,
@@ -1911,7 +1946,7 @@ def sparkline_multi(
     (`domain`/`height`/`width` only) and is therefore shared and emitted
     at most once, regardless of how many traces clip.
 
-    `x` may hold dates or datetimes. `x_domain` and x-axis annotations must then hold
+    `x` may hold dates, datetimes or numpy times. `x_domain` and x-axis annotations must then hold
     dates too, and tooltips show dates. Times with a time zone are placed in UTC and
     cannot be mixed with times without one; a plain `date` means midnight on the
     plot's axis and fits beside either. A missing `x` is a gap.
@@ -1982,8 +2017,9 @@ def sparkline_multi(
     ------
     SpecError
         When dates and numbers, or times with and without a time zone, are mixed;
-        when a y-axis annotation is at a date; or when a range of dates is out of
-        order.
+        when `domain`, `ref` or a y-axis annotation holds a date; when a range of
+        dates is out of order; or when a trace's `x` and `y`, or the bounds of a
+        drawn ribbon, differ in length.
     """
     return _draw_sparkline(
         traces,
@@ -2074,7 +2110,7 @@ def sparkline_bar(
     stays inside it, since a ribbon can be clamped to a sliver of its true
     width while its point stays comfortably in view.
 
-    `x` may hold dates or datetimes. `x_domain` and x-axis annotations must then hold
+    `x` may hold dates, datetimes or numpy times. `x_domain` and x-axis annotations must then hold
     dates too, and tooltips show dates. Times with a time zone are placed in UTC and
     cannot be mixed with times without one; a plain `date` means midnight on the
     plot's axis and fits beside either. A missing `x` is a gap.
@@ -2142,12 +2178,14 @@ def sparkline_bar(
     ------
     SpecError
         When only one of `lower` and `upper` is given; when dates and
-        numbers, or times with and without a time zone, are mixed; when a y-axis
-        annotation is at a date; or when a range of dates is out of order.
+        numbers, or times with and without a time zone, are mixed; when `domain`,
+        `ref` or a y-axis annotation holds a date; when a range of dates is out of
+        order; or when `x`, `y`, `lower` and `upper` differ in length.
     """
     if (lower is None) != (upper is None):
         raise SpecError("sparkline_bar: lower and upper must be provided together")
     if lower is None or upper is None:
+        y = y if hasattr(y, "__len__") else tuple(y)
         lower = upper = (None,) * len(y)
     if color is None:
         color = theme.neutral
@@ -2592,6 +2630,7 @@ def quantile_dotplot(
     overriding ``color``. ``color_domain`` defaults to the plot domain; pass
     the same limits to separate plots and their axes to compare colours.
     """
+    annotations = tuple(annotations)
     refuse_date_marks(annotations, name="quantile_dotplot")
     colors = _dotplot_color_domain(gradient, color_domain, domain)
     values = prepare_dots(samples=samples, quantiles=quantiles, dot_count=dot_count)
