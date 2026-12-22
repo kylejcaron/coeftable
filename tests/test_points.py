@@ -385,7 +385,7 @@ MIXED = [1.0, date(2026, 1, 1)]
         ),
         (
             lambda: _numpy_forest(LAUNCH),
-            r"^forest_bar: annotations\[0\]\.at is a date, but the x-axis takes numbers",
+            r"^forest_bar: annotations\[0\]\.at is a date, but the x-axis takes numpy times",
         ),
         (
             lambda: sparkline_bar(MONTHS[:3], Y),

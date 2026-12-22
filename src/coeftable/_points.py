@@ -73,9 +73,11 @@ def _coordinates(mark: ResolvedAnnotation) -> tuple[tuple[str, Any], ...]:
     return (("start", mark.start), ("end", mark.end))
 
 
-def _refuse_date(value: object, label: str, *, axis: str, name: str) -> None:
+def _refuse_date(
+    value: object, label: str, *, axis: str, name: str, takes: str = "numbers"
+) -> None:
     if isinstance(value, date) or is_numpy_time(type(value)):
-        raise SpecError(f"{name}: {label} is a date, but the {axis}-axis takes numbers")
+        raise SpecError(f"{name}: {label} is a date, but the {axis}-axis takes {takes}")
 
 
 def _refuse_dates(
@@ -88,16 +90,23 @@ def _refuse_dates(
     for index, mark in enumerate(annotations):
         if mark.axis not in axes:
             continue
+        takes_numpy = numpy_x and mark.axis == "x"
         for field, value in _coordinates(mark):
-            if numpy_x and mark.axis == "x" and is_numpy_time(type(value)):
+            if takes_numpy and is_numpy_time(type(value)):
                 continue
-            _refuse_date(value, f"annotations[{index}].{field}", axis=mark.axis, name=name)
+            _refuse_date(
+                value,
+                f"annotations[{index}].{field}",
+                axis=mark.axis,
+                name=name,
+                takes="numpy times" if takes_numpy else "numbers",
+            )
 
 
 def refuse_date_marks(
     annotations: Sequence[ResolvedAnnotation], *, name: str, numpy_x: bool = False
 ) -> None:
-    """Refuse markers at dates on a plot whose axes take only numbers.
+    """Refuse markers at dates on a plot whose axes take numbers.
 
     Parameters
     ----------
@@ -106,12 +115,12 @@ def refuse_date_marks(
     name
         The surface to name in errors.
     numpy_x
-        Whether the x-axis itself holds numpy times, so that markers on it may too.
+        Whether the x-axis holds numpy times instead, so that markers on it may too.
 
     Raises
     ------
     SpecError
-        When any marker position is a date.
+        When a marker position is a date, other than a numpy time that `numpy_x` allows.
     """
     _refuse_dates(annotations, axes=("x", "y"), name=name, numpy_x=numpy_x)
 
