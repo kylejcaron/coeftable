@@ -1344,13 +1344,17 @@ def DriverTree(
     usual movement could carry it over the window. The band widens with the window
     only as much as the child drifts instead of bouncing around a level, and
     with few periods it assumes drift, so with 3 or 4 periods most labels are
-    muted. When the band includes no change, or no band can be calculated, the
-    label is muted with a ``" · ns"`` marker. That means the change does not
-    stand out from the child's usual movement, not that nothing changed. With
+    muted. A jump that stands apart from the child's other changes, such as a
+    launch, is not counted as usual movement, so it does not widen the band.
+    That needs at least 5 periods for a jump within one period, and about 13
+    for a change that builds up over two or three. When the band includes no
+    change, or no band can be calculated, the label is muted with a
+    ``" · ns"`` marker. That means the change does not stand out from the
+    child's usual movement, not that nothing changed. With
     ``direction="neutral"`` a label that has a band always takes the neutral
-    role. The band is a rule of thumb, not a statistical test: it allows for no
-    seasonality, and a real change in a drifting metric is often muted over a
-    long window.
+    role. The band is a rule of thumb, not a statistical test. It allows for no
+    seasonality: a seasonal swing inside the window widens it. A real change in
+    a drifting metric is often muted over a long window.
     """
     _validate_scalars(
         titles,

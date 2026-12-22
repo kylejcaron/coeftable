@@ -41,6 +41,12 @@ _MAX_MOMENTUM = 0.5
 # Changes needed before the measured autocorrelation is taken at face value.
 _TRUSTED_CHANGES = 20
 
+# How rarely ordinary movement should have a change this far from the others, how
+# many of the changes may be left out as such, and how many must stay to judge by.
+_APART_LEVEL = 0.05
+_MAX_APART_SHARE = 0.25
+_MIN_USUAL_CHANGES = 3
+
 # Below this magnitude a positive double is subnormal and has lost most of
 # its precision; a quotient landing here is not trustworthy even though it
 # is a finite, positive float (see `log_ratio`).
@@ -180,11 +186,73 @@ def _t_95(df: int) -> float:
     return _T_95[df - 1] if df <= len(_T_95) else _T_95_LIMIT + _T_95_SLOPE / df
 
 
-def _endpoint_band(changes: Sequence[float]) -> float:
-    """How far a series with these log changes tends to move from first to last."""
+def _t_tail(unexplained: float, df: int) -> float:
+    """Two-sided Student t p-value, where `unexplained` is ``df / (df + t**2)``.
+
+    The finite series for whole degrees of freedom (Abramowitz and Stegun, 26.7.3
+    and 26.7.4), exact up to rounding.
+    """
+    sine = math.sqrt(1.0 - unexplained)
+    odd = df % 2
+    term = math.sqrt(unexplained) if odd else 1.0
+    total = 0.0
+    for step in range(1 + odd, df, 2):
+        total += term
+        term *= unexplained * step / (step + 1)
+    if odd:
+        return 1.0 - 2.0 / math.pi * (math.asin(sine) + sine * total)
+    return 1.0 - sine * total
+
+
+def _is_rarer(unexplained: float, df: int, level: float) -> bool:
+    """Whether the `_t_tail` p-value is below `level`."""
+    # The normal tail is always thinner and takes no series, so it settles most changes.
+    if unexplained > 0.0:
+        half_t_squared = df * (1.0 - unexplained) / unexplained / 2.0
+        if math.erfc(math.sqrt(half_t_squared)) >= level:
+            return False
+    return _t_tail(unexplained, df) < level
+
+
+def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
+    """Positions of the few changes that stand clearly apart from all the others.
+
+    Each is compared with the changes nearer to the median than itself, as a new
+    observation would be, at a level shared between the changes it could have been.
+    """
     count = len(changes)
-    mean = statistics.fmean(changes)
-    deviations = [change - mean for change in changes]
+    median = statistics.median(changes)
+    distances = [abs(change - median) for change in changes]
+    nearest = sorted(range(count), key=distances.__getitem__)
+    most_apart = max(1, int(count * _MAX_APART_SHARE))
+    fewest_usual = max(_MIN_USUAL_CHANGES, count - most_apart)
+    # Running mean and sum of squares of the `size` nearest changes.
+    mean = squares = 0.0
+    for size, index in enumerate(nearest):
+        gap = changes[index] - mean
+        grown = squares + gap * gap * size / (size + 1)
+        if (
+            size >= fewest_usual
+            # Rounding noise in otherwise equal changes is not a gap.
+            and not _is_effectively_constant((changes[index], mean))
+            and _is_rarer(squares / grown, size - 1, _APART_LEVEL / (size + 1))
+            # Of changes equally far out, all or none are left out: rounding orders them.
+            and not _is_effectively_constant((distances[index], distances[nearest[size - 1]]))
+        ):
+            return frozenset(nearest[size:])
+        mean += gap / (size + 1)
+        squares = grown
+    return frozenset()
+
+
+def _endpoint_band(changes: Sequence[float]) -> float:
+    """How far a series with these log changes usually moves from first to last."""
+    count = len(changes)
+    # A jump is not usual movement. It keeps its place, with no deviation of its own.
+    apart = _changes_apart(changes)
+    usual = count - len(apart)
+    mean = math.fsum(c for index, c in enumerate(changes) if index not in apart) / usual
+    deviations = [0.0 if index in apart else c - mean for index, c in enumerate(changes)]
     squares = math.fsum(deviation * deviation for deviation in deviations)
     # Whether each change tends to undo the last (bouncing around a level), ignore it
     # (drift) or repeat it (momentum). Two changes cannot tell: theirs is always -0.5.
@@ -200,7 +268,9 @@ def _endpoint_band(changes: Sequence[float]) -> float:
     # about 3 for bouncing over a long window.
     growth = count + 2.0 * (count - 1) * autocorrelation
     # Student's t allows for a spread estimated from few changes.
-    return _t_95(count - 1) * statistics.stdev(changes) * math.sqrt(growth)
+    band = _t_95(usual - 1) * math.sqrt(squares / (usual - 1) * growth)
+    # Without its jumps a series can be exactly flat; rounding is still not a change.
+    return max(band, _CONSTANT_CHANGE_ABS_TOL)
 
 
 def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
@@ -213,6 +283,11 @@ def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
     the square root of the window for one that drifts. With few periods it
     leans towards drift, so it is wide. It is not a confidence interval, and it
     makes no allowance for seasonality.
+
+    A few changes that stand clearly apart from the others, such as a launch,
+    are not counted as usual movement, so they do not widen the band. Telling
+    them apart takes at least 5 periods for a jump within one period, and about
+    13 for a change that builds up over two or three.
 
     A change too large for a percentage is refused. When only the upper bound
     is too large, it is cut off at the largest float: callers read which side

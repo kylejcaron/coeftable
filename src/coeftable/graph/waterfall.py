@@ -512,8 +512,9 @@ def DriverWaterfall(  # noqa: PLR0913
     With three or more periods, a child without an interval or draws is muted and marked
     ``ns`` when its change does not stand out from its usual movement, by `DriverTree`'s
     rule of thumb. The headline percent is coloured by the same rule. It is cautious with
-    few periods: with 3 or 4, most children are muted. With two periods there is no usual
-    movement to compare with, so each child is coloured by the sign of its change.
+    few periods: with 3 or 4, most children are muted. With two periods, such as this year's
+    and last year's, there is no usual movement to compare with, so each child is coloured
+    by the sign of its change.
 
     Levels and joint draws can come straight from long dataframes::
 

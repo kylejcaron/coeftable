@@ -217,23 +217,22 @@ def test_parity_with_driver_tree(name):
         assert wire.label == f"{_signed(_FMT, bar.value)} \u00b7 ns"
 
 
-def test_a_drifting_part_is_muted_in_the_tree_and_the_waterfall():
-    # Email wanders to +10% by changes of up to 3% either way; search grows steadily by 2%.
+def test_the_tree_and_the_waterfall_mute_drift_but_not_growth_or_a_jump():
+    # Email wanders to +10% by changes of up to 3% either way, search grows steadily by 2%,
+    # and referrals bounce around 50, then around 75.
     email = (100.0, 102.0, 104.0, 103.0, 102.0, 105.0, 108.0, 107.0, 109.0, 108.0, 110.0)
     search = (200.0, 204.0, 208.0, 212.0, 217.0, 221.0, 225.0, 230.0, 234.0, 239.0, 244.0)
-    series = {
-        "p": tuple(a + b for a, b in zip(email, search, strict=True)),
-        "email": email,
-        "search": search,
-    }
-    titles = {"p": "Parent", "email": "Email", "search": "Search"}
-    breakout = Breakout(key="k", label="by k", op="+", children=("email", "search"))
+    referrals = (50.0, 51.0, 49.5, 50.5, 50.0, 49.0, 75.0, 76.0, 74.5, 75.5, 75.0)
+    parent = tuple(map(sum, zip(email, search, referrals, strict=True)))
+    series: _Series = {"p": parent, "email": email, "search": search, "referrals": referrals}
+    titles = {node: node.title() for node in series}
+    breakout = Breakout(key="k", label="by k", op="+", children=("email", "search", "referrals"))
     case = (series, titles, "p", breakout, tuple(range(11)))
     report = DriverTree(series, titles, {"p": (breakout,)}, _FMT, case[-1])
     muted = {wire.dst: "\u00b7 ns" in (wire.label or "") for wire in report.graph.wires}
-    assert muted == {"email": True, "search": False}
+    assert muted == {"email": True, "search": False, "referrals": False}
     steps = [bar for bar in _bars(case) if bar.kind == "step"]
-    assert [bar.role == "inconclusive" for bar in steps] == [True, False]
+    assert [bar.role == "inconclusive" for bar in steps] == [True, False, False]
 
 
 def test_short_fixture_residual_is_hand_computed():
