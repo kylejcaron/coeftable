@@ -12,14 +12,12 @@ from typing import Any, Literal, NamedTuple
 from narwhals.typing import IntoDataFrame
 
 from coeftable._long_frame import step_inputs
+from coeftable._svg_layout import _MIN_LABEL_GAP, _clip_label, _text_width
 from coeftable.errors import SpecError
 from coeftable.format import Format, Number, Percent, _formatted, _signed
 from coeftable.svg import (
-    _CHAR_WIDTH_RATIO,
     _DASH_ARRAY,
-    _MIN_LABEL_GAP,
     _attr,
-    _clip_label,
     _esc,
     _fade_cap,
     _inspection_svg,
@@ -98,10 +96,6 @@ class _Drawing(NamedTuple):
     body: str
     rect: dict[str, float]
     centres: list[float]
-
-
-def _text_width(text: str, font: float = _LABEL_FONT) -> float:
-    return len(text) * font * _CHAR_WIDTH_RATIO
 
 
 def _fit(text: str, room: float, font: float = _LABEL_FONT) -> str:
@@ -380,7 +374,9 @@ def _labels(layout: WaterfallLayout, fmt: Format, room: float) -> list[str]:
     for bar in layout.bars:
         gross = _gross_text(bar, fmt)
         labels.append(
-            gross if gross is not None and _text_width(gross) <= room + _FIT_SLACK else bar.label
+            gross
+            if gross is not None and _text_width(gross, _LABEL_FONT) <= room + _FIT_SLACK
+            else bar.label
         )
     return labels
 
@@ -411,7 +407,7 @@ def _side_columns(
     spare = width * (1 - _MIN_PLOT_SHARE) - padding
     needed = max(_text_width(text, font) for text in values(0.0)) + _COLUMN_GAP
     # Labels keep at least one glyph and its gap, so a clipped label never overruns the bars.
-    label_minimum = _text_width("x") + _COLUMN_GAP
+    label_minimum = _text_width("x", _LABEL_FONT) + _COLUMN_GAP
     if needed + label_minimum > spare + _FIT_SLACK:
         raise SpecError(
             f"width ({width}) is too narrow for whole values ({needed:.0f} px) and a label "
@@ -422,7 +418,8 @@ def _side_columns(
     value_width = max(_text_width(text, font) for text in texts) + _COLUMN_GAP
     label_room = min(width / 2, spare - value_width)
     names = labels(label_room - _COLUMN_GAP)
-    label_width = min(max(map(_text_width, names)) + _COLUMN_GAP, label_room)
+    widest = max(_text_width(name, _LABEL_FONT) for name in names)
+    label_width = min(widest + _COLUMN_GAP, label_room)
     return _SideColumns(names, texts, label_width, value_width)
 
 
@@ -696,7 +693,9 @@ def _vertical(
     domain = layout.domain
     low, high = domain
     project = _projector(domain, bottom, top)
-    needed = max(_text_width(_value_text(bar, fmt, level=level, room=0.0)) for bar in bars)
+    needed = max(
+        _text_width(_value_text(bar, fmt, level=level, room=0.0), _LABEL_FONT) for bar in bars
+    )
     ticks, gutter = _gutter_ticks(
         domain,
         bottom,

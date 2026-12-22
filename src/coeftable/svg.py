@@ -27,6 +27,14 @@ from coeftable._points import (
     refuse_tooltip_fields,
 )
 from coeftable._ranges import series_color
+from coeftable._svg_layout import (
+    _CHAR_WIDTH_RATIO,
+    _MIN_LABEL_GAP,
+    _clip_label,
+    _legend_places,
+    _projector,
+    _text_width,
+)
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
 from coeftable.dotplots import DotLayout, DotValues, layout_dots, prepare_dots
 from coeftable.errors import SpecError
@@ -46,11 +54,6 @@ from coeftable.tooltips import Tooltip, TooltipValues, _date_text, format_toolti
 _DEFAULT_FMT = Number()
 
 _TICK_STEPS = (1.0, 2.0, 2.5, 5.0, 10.0)
-
-# Mean glyph width as a fraction of font size, for the sans-serif stack these
-# SVGs render in. Approximate by design: it only needs to be good enough to
-# decide whether a label would overrun a boundary, never to lay text out.
-_CHAR_WIDTH_RATIO = 0.6
 
 _Y_AXIS_TARGET_TICKS = 3
 _Y_AXIS_FONT_SIZE = 9.0
@@ -262,27 +265,6 @@ def calendar_ticks(low: float, high: float, target: int = 4) -> list[float]:
     if high == low:
         return [low]
     return _rung_ticks(low, high, _select_calendar_rung(low, high, target))
-
-
-def _projector(domain: tuple[float, float], width: float, inset: float):
-    low, high = domain
-    span = high - low
-    if span <= 0:
-        span = 1.0
-    inner = width - 2 * inset
-    if math.isinf(span):
-        scaled_low = low / 2
-        scaled_span = high / 2 - scaled_low
-
-        def project_wide(value: float) -> float:
-            return inset + (value / 2 - scaled_low) / scaled_span * inner
-
-        return project_wide
-
-    def project(value: float) -> float:
-        return inset + (value - low) / span * inner
-
-    return project
 
 
 @dataclass(frozen=True)
@@ -507,18 +489,12 @@ def _tick_anchor(tick_x: float, label: str, width: int, font_size: float = 9.0) 
     the projected position and the label's own estimated width instead, using
     the same character-width approximation as `_clip_label`.
     """
-    half = len(label) * font_size * _CHAR_WIDTH_RATIO / 2
+    half = _text_width(label, font_size) / 2
     if tick_x - half < 0:
         return "start"
     if tick_x + half > width:
         return "end"
     return "middle"
-
-
-_MIN_LABEL_GAP = 2.0
-# Minimum horizontal gap (px) required between adjacent label boxes for a
-# calendar rung to be admitted by `_resolve_collisions`. Non-zero to absorb
-# `_CHAR_WIDTH_RATIO`'s approximation error, not because 0px would look fine.
 
 
 def _label_boxes_at(xs: list[float], texts: list[str], width: int) -> list[tuple[float, float]]:
@@ -531,7 +507,7 @@ def _label_boxes_at(xs: list[float], texts: list[str], width: int) -> list[tuple
     """
     boxes: list[tuple[float, float]] = []
     for x, text in zip(xs, texts, strict=True):
-        label_width = len(text) * 9.0 * _CHAR_WIDTH_RATIO
+        label_width = _text_width(text, 9.0)
         anchor = _tick_anchor(x, text, width)
         if anchor == "start":
             left = x
@@ -640,8 +616,8 @@ def _max_bare_ticks(rung_label: CalendarStep, width: int) -> int:
     up admitted -- skipping it changes no selection, only the wasted work
     of computing that it loses.
     """
-    min_chars = {"day": 1, "month": 3, "year": 4}[rung_label]
-    min_width = min_chars * 9.0 * _CHAR_WIDTH_RATIO
+    shortest = {"day": "1", "month": "Jan", "year": "2024"}[rung_label]
+    min_width = _text_width(shortest, 9.0)
     return max(int((width + _MIN_LABEL_GAP) / (min_width + _MIN_LABEL_GAP)), 1)
 
 
@@ -1008,21 +984,6 @@ def _hard_clip_id(width: int, top_edge: float, bottom_edge: float) -> str:
     """
     raw = f"clip{width}_{top_edge:.3f}_{bottom_edge:.3f}"
     return raw.replace("-", "m").replace(".", "_")
-
-
-def _clip_label(text: str, max_width: float, font_size: float) -> str:
-    """Truncate `text` with an ellipsis so it fits `max_width` px.
-
-    Approximates each character as `_CHAR_WIDTH_RATIO * font_size` px wide --
-    accurate enough to stop an overlong endpoint label from overrunning its
-    reserved strip. The strip itself never widens to fit the label.
-    """
-    budget = max(int(max_width / (font_size * _CHAR_WIDTH_RATIO)), 1)
-    if len(text) <= budget:
-        return text
-    if budget == 1:
-        return text[0]
-    return text[: budget - 1] + "\u2026"
 
 
 def _esc(text: str) -> str:
@@ -1618,7 +1579,7 @@ def _sparkline_y_ticks(domain: tuple[float, float], fmt: Format) -> tuple[list[f
 def _sparkline_y_axis_gutter(domains: Iterable[tuple[float, float]], fmt: Format) -> float:
     """Return the left reserve needed by the widest formatted y tick."""
     widths = [
-        len(label) * _Y_AXIS_FONT_SIZE * _CHAR_WIDTH_RATIO
+        _text_width(label, _Y_AXIS_FONT_SIZE)
         for domain in domains
         for label in _sparkline_y_ticks(domain, fmt)[1]
         if label
@@ -2515,7 +2476,6 @@ _LEGEND_ROW_STEP = 14.0
 # Height of each further row.
 _LEGEND_SWATCH = 8.0
 _LEGEND_SWATCH_GAP = 4.0
-_LEGEND_CHIP_GAP = 14.0
 _LEGEND_MAX_LABEL_WIDTH = 60.0
 
 
@@ -2543,19 +2503,6 @@ def _legend_chip_width(text: str) -> float:
     return _LEGEND_SWATCH + _LEGEND_SWATCH_GAP + _letter_count(text) * 9.0 * _CHAR_WIDTH_RATIO
 
 
-def _place_legend(texts: Sequence[str], *, inset: int, right: int) -> list[tuple[int, float]]:
-    """Return the row and x of each chip, starting a new row where one would pass `right`."""
-    places: list[tuple[int, float]] = []
-    row, x = 0, float(inset)
-    for text in texts:
-        chip_width = _legend_chip_width(text)
-        if x > inset and x + chip_width > right:
-            row, x = row + 1, float(inset)
-        places.append((row, x))
-        x += chip_width + _LEGEND_CHIP_GAP
-    return places
-
-
 def _render_legend(
     entries: Sequence[tuple[str, str]], *, width: int, inset: int, theme: Theme, wrap: bool
 ) -> tuple[list[str], int]:
@@ -2574,12 +2521,16 @@ def _render_legend(
     def fits(text: str, x: float) -> bool:
         return x + _legend_chip_width(text) <= right
 
+    def place(texts: list[str]) -> list[tuple[int, float]]:
+        chips = [(_legend_chip_width(text), 1) for text in texts]
+        return _legend_places(chips, left=inset, right=right)
+
     room = right - inset - _legend_chip_width("")
     texts = [label if fits(label, inset) else _clip_name(label, room) for label in labels]
-    places = _place_legend(texts, inset=inset, right=right)
+    places = place(texts)
     if not wrap and (texts != labels or places[-1][0] > 0):
         texts = [_clip_name(label, _LEGEND_MAX_LABEL_WIDTH) for label in labels]
-        places = _place_legend(texts, inset=inset, right=right)
+        places = place(texts)
 
     parts: list[str] = []
     last_row = 0
@@ -2883,14 +2834,11 @@ def _prepare_dotplot_row(
     right = f"{layout.above}/{layout.dot_count} off-scale →" if layout.above else ""
     usable = width - 2 * inset
 
-    def text_width(text: str) -> float:
-        return len(text) * 11 * _CHAR_WIDTH_RATIO
-
-    if any(text_width(t) > usable for t in (left, right)):
+    if any(_text_width(t, 11) > usable for t in (left, right)):
         raise SpecError("Dotplot off-scale label does not fit; increase width")
     tails: tuple[tuple[str, str], ...] = ()
     if left or right:
-        if left and right and text_width(left) + text_width(right) + 8 > usable:
+        if left and right and _text_width(left, 11) + _text_width(right, 11) + 8 > usable:
             tails = ((left, ""), ("", right))
         else:
             tails = ((left, right),)
@@ -3034,9 +2982,9 @@ def quantile_dotplot_axis(
     lines: list[str] = []
     if show_legend:
         for word in f"Each dot ≈ {100 / dot_count:.3g}%".split():
-            if len(word) * 12 * _CHAR_WIDTH_RATIO > width - 2 * inset:
+            if _text_width(word, 12) > width - 2 * inset:
                 raise SpecError("Dotplot legend cannot fit; increase width")
-            if lines and len(f"{lines[-1]} {word}") * 12 * _CHAR_WIDTH_RATIO <= width - 2 * inset:
+            if lines and _text_width(f"{lines[-1]} {word}", 12) <= width - 2 * inset:
                 lines[-1] += f" {word}"
             else:
                 lines.append(word)
@@ -3081,13 +3029,7 @@ def _dotplot_gradient_legend(
     low, high = domain
     labels = (str(fmt(low)), str(fmt(high)))
     usable = width - 2 * inset
-    if (
-        max(
-            len("Color: value") * 11 * _CHAR_WIDTH_RATIO,
-            sum(map(len, labels)) * 11 * _CHAR_WIDTH_RATIO + 8,
-        )
-        > usable
-    ):
+    if max(_text_width("Color: value", 11), _text_width("".join(labels), 11) + 8) > usable:
         raise SpecError("Dotplot colour legend does not fit; increase width or shorten labels")
     parts = [
         f'<text x="{inset}" y="{y + 12}" font-size="11" '

@@ -6,14 +6,13 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from coeftable._svg_layout import _CHAR_WIDTH_RATIO, _MIN_LABEL_GAP, _projector
 from coeftable.annotations import ResolvedBand, ResolvedRule
 from coeftable.errors import SpecError
 from coeftable.format import DateAxis, Number
 from coeftable.svg import (
     _CALENDAR_TICK_FLOOR,
-    _CHAR_WIDTH_RATIO,
     _LEGEND_OFFSET,
-    _MIN_LABEL_GAP,
     _SUPER_ROW_OFFSET,
     Trace,
     _bare_label,
@@ -21,7 +20,6 @@ from coeftable.svg import (
     _fits,
     _label_boxes,
     _max_bare_ticks,
-    _projector,
     _render_two_tier_axis,
     _resolve_collisions,
     _select_bare_rung,

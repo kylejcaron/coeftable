@@ -16,6 +16,7 @@ from narwhals.typing import IntoDataFrame
 from coeftable._columns import _period_texts
 from coeftable._long_frame import grouped_step_inputs
 from coeftable._ranges import series_color
+from coeftable._svg_layout import _LEGEND_GAP, _legend_places, _text_width
 from coeftable._waterfall_svg import (
     _AXIS_HEIGHT,
     _BAR_THICKNESS,
@@ -26,6 +27,7 @@ from coeftable._waterfall_svg import (
     _FIT_SLACK,
     _FOOTNOTE_HEIGHT,
     _INSET,
+    _LABEL_FONT,
     _MIN_PLOT_SPAN,
     _VALUE_HEADROOM,
     _VERTICAL_LABEL_BAND,
@@ -51,7 +53,6 @@ from coeftable._waterfall_svg import (
     _side_columns,
     _step_count,
     _text,
-    _text_width,
     _tooltip_points,
     _undecided,
     _value_text,
@@ -105,7 +106,6 @@ _LEGEND_ROW = 16
 _LEGEND_PAD = 8
 _LEGEND_SWATCH = 9
 _LEGEND_TEXT = 13
-_LEGEND_GAP = 14
 
 # Hues, in degrees, that the default group colours leave out.
 _RED = (20.0, 340.0)
@@ -152,19 +152,12 @@ class _Legend(NamedTuple):
 
 def _legend_rows(names: Sequence[str], width: int, left: float) -> _Legend:
     """Place every name in full, on more rows as needed; `left` is the plot's left edge."""
-    sizes = [_LEGEND_TEXT + _text_width(name) for name in names]
-    budget = max(int((width - _LEGEND_TEXT) / _text_width("x")), 1)
-    chips: list[tuple[int, float, list[str]]] = []
-    row, x = 0, 0.0
-    for name, size in zip(names, sizes, strict=True):
-        lines = [name] if len(name) <= budget else textwrap.wrap(name, budget)
-        if x and x + size > width:
-            row, x = row + 1, 0.0
-        chips.append((row, x, lines))
-        if len(lines) > 1:
-            row, x = row + len(lines), 0.0
-        else:
-            x += size + _LEGEND_GAP
+    sizes = [_LEGEND_TEXT + _text_width(name, _LABEL_FONT) for name in names]
+    budget = max(int((width - _LEGEND_TEXT) / _text_width("x", _LABEL_FONT)), 1)
+    texts = [[name] if len(name) <= budget else textwrap.wrap(name, budget) for name in names]
+    entries = [(size, len(lines)) for size, lines in zip(sizes, texts, strict=True)]
+    places = _legend_places(entries, left=0.0, right=width)
+    chips = [(row, x, lines) for (row, x), lines in zip(places, texts, strict=True)]
     last, _, lines = chips[-1]
     beside = sum(sizes) + _LEGEND_GAP * (len(sizes) - 1) <= width - left
     return _Legend((last + len(lines)) * _LEGEND_ROW + _LEGEND_PAD, chips, beside)

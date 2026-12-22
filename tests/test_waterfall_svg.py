@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from coeftable import Tooltip, TooltipValues
-from coeftable._waterfall_svg import _text_width
+from coeftable._svg_layout import _text_width
 from coeftable.errors import SpecError
 from coeftable.format import Number
 from coeftable.plots import Level, Step, Subtotal, waterfall

@@ -5,9 +5,9 @@ import re
 
 import pytest
 
+from coeftable._svg_layout import _CHAR_WIDTH_RATIO, _clip_label, _projector
 from coeftable.errors import SpecError
 from coeftable.graph.timeline import (
-    _CHAR_WIDTH_RATIO,
     _DASH_ARRAY,
     _INSET,
     _LABEL_FONT_SIZE,
@@ -19,9 +19,7 @@ from coeftable.graph.timeline import (
     _TITLE_FONT_SIZE,
     TimelineEvent,
     _anchor_and_budget,
-    _clip_label,
     _min_tick_gap,
-    _projector,
     _tick_positions,
     _tick_stride,
     default_period_label,
