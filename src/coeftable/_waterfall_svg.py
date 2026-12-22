@@ -13,10 +13,11 @@ from narwhals.typing import IntoDataFrame
 
 from coeftable._long_frame import step_inputs
 from coeftable._svg_layout import (
-    _MIN_LABEL_GAP,
+    _SEMIBOLD,
+    _SLIGHT,
     _axis_projector,
     _clip_label,
-    _room_needed,
+    _cut,
     _text_width,
 )
 from coeftable.errors import SpecError
@@ -26,10 +27,13 @@ from coeftable.svg import (
     _attr,
     _esc,
     _fade_cap,
+    _fits,
     _inspection_svg,
+    _LabelBox,
     _nice_step,
+    _place_tick_label,
     _svg,
-    _tick_anchor,
+    _tick_label_box,
     _tooltip_extras,
 )
 from coeftable.theme import DEFAULT, Direction, Theme
@@ -70,11 +74,15 @@ _MIN_PLOT_SHARE = 0.25
 # Smallest row pitch and vertical value span an explicit `height` may leave.
 _MIN_ROW_PITCH = _LABEL_FONT + 2
 _MIN_PLOT_SPAN = 16
+# How far wide characters may reach from a text column towards the plot: short of its bars.
+_COLUMN_REACH = _COLUMN_GAP + _INSET - 1
 # Gap between the values of neighbouring columns, and between axis labels and their axis.
 _VALUE_GAP = 4
 _TICK_GAP = 5
 # Least room between evenly spaced labels of a horizontal axis.
 _TICK_SPACING = 6
+# Height of a digit as a fraction of font size.
+_DIGIT_HEIGHT = 0.7
 # The approximate glyph width can land a hair under a length it measured exactly.
 _FIT_SLACK = 1e-6
 
@@ -109,8 +117,8 @@ class _Drawing(NamedTuple):
     centres: list[float]
 
 
-def _fit(text: str, room: float, font: float = _LABEL_FONT) -> str:
-    return _clip_label(text, room + _FIT_SLACK, font)
+def _fit(text: str, room: float, font: float = _LABEL_FONT, *, gap: float = 0.0) -> str:
+    return _clip_label(text, room + _FIT_SLACK, font, gap=gap)
 
 
 def _shows_level(bar: Bar, *, level: bool) -> bool:
@@ -166,13 +174,12 @@ def _multiples(domain: tuple[float, float], step: float) -> list[float]:
     return [round(index * step, digits) + 0.0 for index in range(first, last + 1)]
 
 
-type _TickBox = Callable[[float, str], tuple[float, float]]
+type _TickBox = Callable[[float, str], _LabelBox]
 
 
 def _apart(ticks: list[tuple[float, str]], box: _TickBox) -> bool:
     """Whether the ticks' labels, where they are drawn, keep a gap between neighbours."""
-    spans = sorted(box(value, text) for value, text in ticks)
-    return all(end + _MIN_LABEL_GAP <= start for (_, end), (start, _) in pairwise(spans))
+    return _fits(sorted(box(value, text) for value, text in ticks))
 
 
 def _ticks(
@@ -258,11 +265,16 @@ def _text(
     )
 
 
+def _is_bold(bar: Bar) -> bool:
+    """Whether a bar's label is bold: those of closing and level bars are."""
+    return bar.kind in _CLOSING_KINDS or bar.kind in _LEVEL_KINDS
+
+
 def _label_style(bar: Bar, theme: Theme) -> tuple[str, str]:
     """Label colour and extra attributes: italic residual, bold closing and level bars."""
     if bar.kind == "residual":
         return theme.muted, ' font-style="italic"'
-    if bar.kind in _CLOSING_KINDS or bar.kind in _LEVEL_KINDS:
+    if _is_bold(bar):
         return theme.text, ' font-weight="600"'
     return theme.text, ""
 
@@ -372,27 +384,67 @@ def _base(layout: WaterfallLayout) -> float:
     return low if low > 0 else high
 
 
-def _value_need(texts: Sequence[str], font: float, spare: float) -> float:
-    """Return the room each of a row of equal columns needs for its value.
+class _ColumnText(NamedTuple):
+    """Text centred on `x`, above or under a column."""
 
-    What wide characters add may use `spare` px of the gap between the columns, and the
-    room that a narrower neighbour leaves.
+    x: float
+    y: float
+    text: str
+    bold: bool
+
+
+def _overlap(a: _ColumnText, b: _ColumnText, font: float) -> float:
+    """Return the px by which `a` runs into `b`, the next text to its right."""
+    if abs(a.y - b.y) >= _DIGIT_HEIGHT * font:
+        return 0.0
+    sizes = [_text_width(c.text, font, bold=c.bold * _SEMIBOLD) for c in (a, b)]
+    return sum(sizes) / 2 - (b.x - a.x)
+
+
+def _column_labels(
+    bars: Iterable[Bar], centres: Iterable[float], labels: Sequence[str], room: float, width: int
+) -> list[str]:
+    """Shorten the labels under equal columns to `room`, and more where two overlap.
+
+    `room` goes by mean widths. A label that is wider, for its characters, may use what
+    its neighbours leave; of two that overlap, the wider one is shortened first.
     """
-    widths = [_text_width(text, font) for text in texts]
-    # Past the last column there is no neighbour, but the edge of the canvas is close.
-    pairs = [(a + b) / 2 for a, b in pairwise(widths)] + [widths[-1] - _VALUE_GAP]
-    return max(max(map(len, texts)) * _text_width("x", font), max(pairs) - spare)
+    shown = [
+        _ColumnText(x, 0, _fit(label, room, gap=2 * min(x, width - x) - room), _is_bold(bar))
+        for bar, x, label in zip(bars, centres, labels, strict=True)
+    ]
+    for right in range(1, len(shown)):
+        pair = shown[right - 1 : right + 1]
+        while _overlap(*pair, _LABEL_FONT) > _SLIGHT:
+            at = max((0, 1), key=lambda i: _text_width(pair[i].text, _LABEL_FONT))
+            if len(pair[at].text) == 1:
+                break
+            shorter = _cut(labels[right - 1 + at], len(pair[at].text) - 1)
+            pair[at] = pair[at]._replace(text=shorter)
+        shown[right - 1 : right + 1] = pair
+    return [label.text for label in shown]
 
 
-def _labels(layout: WaterfallLayout, fmt: Format, room: float) -> list[str]:
-    """Bar labels; a fold shows its gross split when that fits `room`."""
+def _check_values(values: Sequence[_ColumnText], font: float, width: int) -> None:
+    """Refuse values so wide, for their characters, that they run into each other.
+
+    `values` go from left to right. Their mean widths already fit their columns.
+    """
+    for a, b in pairwise(values):
+        if _overlap(a, b, font) > _SLIGHT:
+            raise SpecError(
+                f"width ({width}) is too narrow for whole values: {a.text!r} and {b.text!r} "
+                'would overlap; use orientation="horizontal"'
+            )
+
+
+def _labels(layout: WaterfallLayout, fmt: Format, room: float, gap: float) -> list[str]:
+    """Bar labels; a fold shows its gross split when that fits `room`, with a `gap` beside."""
     labels = []
     for bar in layout.bars:
         gross = _gross_text(bar, fmt)
         labels.append(
-            gross
-            if gross is not None and _text_width(gross, _LABEL_FONT) <= room + _FIT_SLACK
-            else bar.label
+            gross if gross is not None and _fit(gross, room, gap=gap) == gross else bar.label
         )
     return labels
 
@@ -421,7 +473,7 @@ def _side_columns(
     the room they are given, `padding` is the plot's own, and `font` sizes the values.
     """
     spare = width * (1 - _MIN_PLOT_SHARE) - padding
-    needed = max(_room_needed(text, font, _COLUMN_GAP) for text in values(0.0)) + _COLUMN_GAP
+    needed = max(_text_width(text, font, gap=_COLUMN_REACH) for text in values(0.0)) + _COLUMN_GAP
     # Labels keep at least one glyph and its gap, so a clipped label never overruns the bars.
     label_minimum = _text_width("x", _LABEL_FONT) + _COLUMN_GAP
     if needed + label_minimum > spare + _FIT_SLACK:
@@ -431,11 +483,11 @@ def _side_columns(
         )
     marker_room = min(max(needed, width / 4), spare - label_minimum) - _COLUMN_GAP
     texts = values(marker_room)
-    value_width = max(_text_width(text, font) for text in texts) + _COLUMN_GAP
+    value_width = max(_text_width(text, font, gap=_COLUMN_REACH) for text in texts) + _COLUMN_GAP
     value_width = min(value_width, spare - label_minimum)
     label_room = min(width / 2, spare - value_width)
     names = labels(label_room - _COLUMN_GAP)
-    widest = max(_text_width(name, _LABEL_FONT) for name in names)
+    widest = max(_text_width(name, _LABEL_FONT, gap=_COLUMN_REACH) for name in names)
     label_width = min(widest + _COLUMN_GAP, label_room)
     return _SideColumns(names, texts, label_width, value_width)
 
@@ -459,27 +511,21 @@ def _bottom_axis(
         f'stroke-width="0.75"/>'
     ]
 
-    def box(value: float, text: str) -> tuple[float, float]:
-        x, size = project(value), _room_needed(text, _TICK_FONT, _MIN_LABEL_GAP / 2)
-        anchor = _tick_anchor(x, text, width, _TICK_FONT)
-        start = {"start": x, "middle": x - size / 2, "end": x - size}[anchor]
-        return start, start + size
-
     ticks = _ticks(
         domain,
         right - left,
         fmt,
         lambda texts: (
-            max(_room_needed(text, _TICK_FONT, _TICK_SPACING / 2) for text in texts)
+            max(_text_width(text, _TICK_FONT, gap=_TICK_SPACING + _SLIGHT) for text in texts)
             + _TICK_SPACING
         ),
-        box,
+        lambda value, text: _tick_label_box(project(value), text, width),
     )
     for tick, text in ticks:
         x = project(tick)
         parts.append(_line(x, y, x, y + 3, theme.axis, 0.75))
-        anchor = _tick_anchor(x, text, width, _TICK_FONT)
-        parts.append(_text(x, y + 13, text, theme.muted, anchor=anchor, size=_TICK_FONT))
+        text_x, anchor = _place_tick_label(x, text, width)
+        parts.append(_text(text_x, y + 13, text, theme.muted, anchor=anchor, size=_TICK_FONT))
     return parts
 
 
@@ -495,14 +541,19 @@ def _gutter_ticks(
     """Choose a vertical waterfall's axis labels; return them and the gutter they need.
 
     `fits` tells whether a gutter of the given width leaves the columns room for values.
+    Both go by mean widths; see `_wide_gutter`.
     """
     project = _axis_projector(domain, bottom, top)
     # Tick labels stay whole within a quarter of the width: keep every k-th tick until
     # they fit, down to the two end ticks.
     tick_room = width / 4 - _COLUMN_GAP
 
+    def row(value: float, _text: str) -> _LabelBox:
+        top, end = project(value) - _TICK_FONT / 2, project(value) + _TICK_FONT / 2
+        return _LabelBox(top, end, top, end)
+
     def whole(text: str) -> bool:
-        size = _room_needed(text, _TICK_FONT, _COLUMN_GAP - _TICK_GAP)
+        size = _text_width(text, _TICK_FONT, gap=math.inf)
         return size <= tick_room + _FIT_SLACK and fits(size + _COLUMN_GAP)
 
     ticks = _ticks(
@@ -510,12 +561,12 @@ def _gutter_ticks(
         bottom - top,
         fmt,
         lambda _texts: _TICK_FONT + 4,
-        lambda value, _text: (project(value) - _TICK_FONT / 2, project(value) + _TICK_FONT / 2),
+        row,
         whole,
     )
 
     def widest(kept: list[tuple[float, str]]) -> float:
-        sizes = [_room_needed(text, _TICK_FONT, _COLUMN_GAP - _TICK_GAP) for _, text in kept]
+        sizes = [_text_width(text, _TICK_FONT, gap=math.inf) for _, text in kept]
         return max(sizes, default=0.0)
 
     every = 1
@@ -529,6 +580,13 @@ def _gutter_ticks(
             )
     ticks = ticks[::every]
     return ticks, widest(ticks) + _COLUMN_GAP
+
+
+def _wide_gutter(ticks: Sequence[tuple[float, str]]) -> float:
+    """Return the gutter that keeps wide characters of axis labels inside the canvas too."""
+    spare = _COLUMN_GAP - _TICK_GAP
+    sizes = [_text_width(text, _TICK_FONT, gap=spare) for _, text in ticks]
+    return max(sizes, default=0.0) + _COLUMN_GAP
 
 
 def _left_axis(
@@ -574,7 +632,7 @@ def _horizontal(
         width,
         pad_low + pad_high,
         lambda room: [_value_text(bar, fmt, level=level, room=room) for bar in bars],
-        lambda room: _labels(layout, fmt, room),
+        lambda room: _labels(layout, fmt, room, _COLUMN_REACH),
     )
     left = label_col + pad_low
     right = width - value_col - pad_high
@@ -600,7 +658,7 @@ def _horizontal(
             _text(
                 0,
                 centre + 4,
-                _fit(label, label_col - _COLUMN_GAP),
+                _fit(label, label_col - _COLUMN_GAP, gap=_COLUMN_REACH),
                 label_color,
                 style=style,
             )
@@ -714,8 +772,10 @@ def _vertical(
     domain = layout.domain
     low, high = domain
     project = _axis_projector(domain, bottom, top)
-    values = [_value_text(bar, fmt, level=level, room=0.0) for bar in bars]
-    needed = _value_need(values, _LABEL_FONT, _VALUE_GAP)
+    needed = max(
+        _text_width(_value_text(bar, fmt, level=level, room=0.0), _LABEL_FONT, gap=math.inf)
+        for bar in bars
+    )
     ticks, gutter = _gutter_ticks(
         domain,
         bottom,
@@ -732,9 +792,15 @@ def _vertical(
             f"width ({width}) is too narrow for whole values ({needed:.0f} px) in {count} "
             f'columns of {column:.0f} px; use orientation="horizontal"'
         )
+    gutter = _wide_gutter(ticks)
+    column = (width - gutter - 2) / count
+    value_room = column - _VALUE_GAP
     bar_width = max(int(column * 0.6), 1)
     centres = [gutter + (index + 0.5) * column for index in range(count)]
-    labels = _labels(layout, fmt, value_room)
+    labels = _column_labels(
+        bars, centres, _labels(layout, fmt, value_room, _VALUE_GAP), value_room, width
+    )
+    values: list[_ColumnText] = []
 
     parts: list[str] = []
     rule_x = gutter + (count - 1) * column
@@ -753,27 +819,24 @@ def _vertical(
             )
         reach = _reach(bar)[1]
         value_y = project(_clamp(reach, domain)) - (_CLIP_MARGIN if reach > high else 0) - 4
+        closing = bar.kind in _CLOSING_KINDS
+        text = _value_text(bar, fmt, level=level, room=value_room)
+        values.append(_ColumnText(centre, value_y, text, closing))
         parts.append(
             _text(
                 centre,
                 value_y,
-                _value_text(bar, fmt, level=level, room=value_room),
+                text,
                 _value_color(bar, theme),
                 anchor="middle",
-                style=' font-weight="600"' if bar.kind in _CLOSING_KINDS else "",
+                style=' font-weight="600"' if closing else "",
             )
         )
         label_color, style = _label_style(bar, theme)
         parts.append(
-            _text(
-                centre,
-                plot_height + 16,
-                _fit(label, value_room),
-                label_color,
-                anchor="middle",
-                style=style,
-            )
+            _text(centre, plot_height + 16, label, label_color, anchor="middle", style=style)
         )
+    _check_values(values, _LABEL_FONT, width)
     for index in range(count - 1):
         at = bars[index].end
         if low <= at <= high:

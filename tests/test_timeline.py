@@ -157,6 +157,23 @@ def test_strip_keeps_boundary_event_labels_inside_the_declared_width():
     assert parsed[1][1] == "end"  # rightmost event: centring would clip the right edge
 
 
+def test_strip_keeps_wide_text_inside_the_canvas_and_apart():
+    # Widths in the macOS system font: "WWWW" is 36 px at 9px; bold "WW \u00b7 WWWW" 78 px at 10px.
+    width = 460
+    event = TimelineEvent(at=0.55, label="WW", color="#c33", affects=("a",))
+    strip = timeline_strip(
+        (event,), x_domain=(0, 10), width=width, theme=DEFAULT, period_label=lambda _: "WWWW"
+    )
+    (fragment,) = _event_label_fragments(strip.svg)
+    x, anchor, text = _parse_label_fragment(fragment)
+    assert text == "WW \u00b7 WWWW"
+    assert x - {"start": 0, "middle": 78 / 2, "end": 78}[anchor] >= 0
+    ticks = re.findall(r'<text x="([\d.]+)"[^>]*text-anchor="(\w+)">WWWW</text>', strip.svg)
+    lefts = [float(x) - {"start": 0, "middle": 18, "end": 36}[anchor] for x, anchor in ticks]
+    assert lefts[0] >= 0 and lefts[-1] + 36 <= width
+    assert all(b - a >= 36 for a, b in itertools.pairwise(lefts))
+
+
 def test_strip_truncates_a_label_that_cannot_fit_even_edge_anchored():
     width = _MIN_WIDTH + 16
     event = TimelineEvent(

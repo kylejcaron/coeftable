@@ -349,6 +349,20 @@ def test_legend_shows_long_names_in_full(change):
     assert max(13 + _text_width(line, 11) for line in lines) <= 230
 
 
+def test_legend_moves_a_wide_name_that_would_pass_the_edge_to_the_next_row():
+    # In the macOS system font at 11px a W is 10.7 px wide and an M 9.7 px.
+    names = {"W" * 7: 7 * 10.7, "M" * 8: 8 * 9.7}
+    svg = waterfall_multi(dict(zip(names, GROUPS.values(), strict=True)), width=175)
+    root = ET.fromstring(svg)  # noqa: S314 - generated SVG
+    ends = [
+        float(el.attrib["x"]) + names[el.text]
+        for el in root.iter()
+        if el.tag.endswith("}text") and el.text in names
+    ]
+    assert len(ends) == 2
+    assert max(ends) <= 175
+
+
 @pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
 def test_tooltip_lists_every_group(orientation):
     svg = waterfall_multi(

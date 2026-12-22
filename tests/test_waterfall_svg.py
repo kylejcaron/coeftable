@@ -222,13 +222,48 @@ def test_vertical_refuses_values_wider_than_columns():
     assert {"+$84,250", "-$31,480", "$1,252,770", "+$3,819", "$1,278,900"} <= set(texts)
 
 
-def test_vertical_percent_values_may_use_the_gap_between_columns():
-    # "+188%" is up to 38 px wide, more than the 34 px that a column leaves beside its gap,
-    # but its neighbour is narrower.
-    steps = [Step("Traffic", 80), Step("Price", 60), Step("Returns", -40), Step("Mix", 88)]
+@pytest.mark.parametrize(
+    ("values", "suffix", "width", "total"),
+    [
+        ((80, 60, -40, 88), "%", 217, "+188%"),
+        ((45, -20), " WAU", 196, "+25 WAU"),
+        ((8, 6, -4, 888), "\u5186", 243, "+898\u5186"),
+    ],
+)
+def test_vertical_draws_wide_values_that_do_not_overlap(values, suffix, width, total):
+    steps = [Step(f"Step {index}", value) for index, value in enumerate(values)]
+    fmt = Number(decimals=0, suffix=suffix)
+    assert total in _texts(_root(waterfall(steps, fmt=fmt, orientation="vertical", width=width)))
+
+
+def test_vertical_refuses_wide_values_that_would_overlap():
+    # Each column is 39 px wide, and "+888%" and the bold "+898%" about 41 px.
+    steps = [Step(f"Step {index}", value) for index, value in enumerate((8, 6, -4, 888))]
     fmt = Number(decimals=0, suffix="%")
-    texts = _texts(_root(waterfall(steps, fmt=fmt, orientation="vertical", width=221)))
-    assert {"+80%", "+60%", "-40%", "+88%", "+188%"} <= set(texts)
+    with pytest.raises(SpecError, match=r"width \(230\) is too narrow .*'\+888%' and '\+898%'"):
+        waterfall(steps, fmt=fmt, orientation="vertical", width=230)
+
+
+def test_horizontal_text_columns_stop_before_the_bars():
+    # In the macOS system font at 11px a W is 10.7 px wide, and "+140 WWWWWW" 93 px.
+    steps = [Step("W" * 12, 80), Step("Price", 60)]
+    root = _root(waterfall(steps, fmt=lambda value: f"{value:.0f} WWWWWW", width=560))
+    (axis,) = _classed(root, "ct-wf-axis")
+    assert float(axis.attrib["x1"]) >= 12 * 10.7
+    assert float(axis.attrib["x2"]) <= 560 - 93
+
+
+def test_vertical_wide_text_stays_on_the_canvas_and_apart():
+    # In the macOS system font "200 WW" is 37.8 px wide at 9px, an M 9.7 px at 11px and an
+    # ellipsis 8.9 px.
+    steps = [Step("M" * 12, 90), Step("M" * 11, 80), Step("Price", 20)]
+    svg = waterfall(steps, fmt=lambda v: f"{v:.0f} WW", orientation="vertical", width=400)
+    root = _root(svg)
+    ticks = {"".join(el.itertext()): float(el.attrib["x"]) for el in _tick_labels(root)}
+    assert ticks["200 WW"] >= 37.5
+    names = [el for el in root.iter() if (el.text or "").startswith("MM")]
+    (a, b), widths = names, [9.7 * (len(el.text or "") - 1) + 8.9 for el in names]
+    assert float(b.attrib["x"]) - float(a.attrib["x"]) >= sum(widths) / 2 - 1
 
 
 def test_vertical_tick_labels_stay_whole():

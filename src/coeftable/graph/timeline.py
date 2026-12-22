@@ -16,7 +16,15 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
-from coeftable._svg_layout import _MIN_LABEL_GAP, _clip_label, _projector, _text_width
+from coeftable._svg_layout import (
+    _BOLD,
+    _MIN_LABEL_GAP,
+    _SEMIBOLD,
+    _SLIGHT,
+    _clip_label,
+    _projector,
+    _text_width,
+)
 from coeftable.annotations import Dash
 from coeftable.cards import Event, InlineSvg
 from coeftable.errors import SpecError
@@ -200,10 +208,10 @@ def _label_anchor_and_text(x: float, label: str, width: int) -> tuple[str, str]:
     The pin, its stem, and its dot stay on `x` regardless -- only the text
     anchor moves.
     """
-    half = _text_width(label, _LABEL_FONT_SIZE) / 2
+    half = _text_width(label, _LABEL_FONT_SIZE, gap=_SLIGHT, bold=_BOLD) / 2
     low, high = _LABEL_HALO, width - _LABEL_HALO
     anchor, budget = _anchor_and_budget(x, half, low, high)
-    return anchor, _clip_label(label, max(budget, 0.0), _LABEL_FONT_SIZE)
+    return anchor, _clip_label(label, max(budget, 0.0), _LABEL_FONT_SIZE, bold=_BOLD)
 
 
 def _min_tick_gap(
@@ -230,8 +238,14 @@ def _min_tick_gap(
         return 0.0
     plot_width = max(width - 2 * _INSET, 1.0)
     endpoint_labels = (period_label(float(math.ceil(low))), period_label(float(math.floor(high))))
-    label_width = max(_text_width(label, _TICK_FONT_SIZE) for label in endpoint_labels)
-    min_gap_px = 1.5 * label_width + _MIN_LABEL_GAP
+    min_gap_px = 0.0
+    for label in endpoint_labels:
+        plain = _text_width(label, _TICK_FONT_SIZE, gap=math.inf)
+        # Wide characters need more only where they would visibly overlap. A label narrow
+        # enough to stay centred on the first or last tick takes half its width each way.
+        size = _text_width(label, _TICK_FONT_SIZE)
+        reach = size if size / 2 <= _INSET else 1.5 * size
+        min_gap_px = max(min_gap_px, 1.5 * plain + _MIN_LABEL_GAP, reach - _SLIGHT)
     return min_gap_px * span / plot_width
 
 
@@ -336,7 +350,9 @@ def timeline_strip(
         # to the opposite inset. A long custom title would otherwise paint
         # past the declared width, which breaks the exact-measurement
         # guarantee.
-        title_text = _clip_label(title, max(width - 2 * _INSET, 0.0), _TITLE_FONT_SIZE)
+        title_text = _clip_label(
+            title, max(width - 2 * _INSET, 0.0), _TITLE_FONT_SIZE, gap=_INSET, bold=_SEMIBOLD
+        )
         parts.append(
             f'<text x="{_INSET:.2f}" y="{_TITLE_Y:.2f}" fill="{_esc(theme.text)}" '
             f'font-size="{_TITLE_FONT_SIZE}" font-weight="600">{_esc(title_text)}</text>'
@@ -359,7 +375,7 @@ def timeline_strip(
         # Anchoring alone is not enough: a large week index on a narrow strip
         # can overflow both sides at once, so `_anchor_and_budget` picks
         # whichever side has more room, same as event labels.
-        tick_half = _text_width(tick_text, _TICK_FONT_SIZE) / 2
+        tick_half = _text_width(tick_text, _TICK_FONT_SIZE, gap=_SLIGHT) / 2
         tick_anchor, tick_budget = _anchor_and_budget(x, tick_half, 0.0, float(width))
         tick_text = _clip_label(tick_text, max(tick_budget, 0.0), _TICK_FONT_SIZE)
         parts.append(

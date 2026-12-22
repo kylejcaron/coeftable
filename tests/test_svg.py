@@ -19,6 +19,7 @@ from coeftable.svg import (
     _calendar_groups,
     _fits,
     _label_boxes,
+    _LabelBox,
     _max_bare_ticks,
     _render_two_tier_axis,
     _resolve_collisions,
@@ -86,6 +87,48 @@ def test_sparkline_y_axis_formatter_is_independent_of_endpoint_formatter():
     texts = re.findall(r"<text[^>]*>([^<]+)</text>", svg)
     assert texts[-1] == "END:10"
     assert "AXIS:10" in texts
+
+
+@pytest.mark.parametrize(
+    ("top", "fmt", "measured"),
+    # Widths at 9px in the macOS system font. Labels of digits alone can be wide as well.
+    [
+        (100, Number(decimals=0, suffix="%"), 24.5),
+        (400_000, Number(decimals=0, thousands=False), 35.1),
+        (400, Number(decimals=0, signed=True), 23.5),
+        (100, lambda value: f"{value:.0f} WAU", 40.4),
+    ],
+)
+def test_sparkline_y_axis_labels_start_inside_the_canvas(top, fmt, measured):
+    svg = sparkline_bar([0, 1, 2], [0, top / 2, top], domain=(0, top), fmt=fmt, show_y_axis=True)
+    end = re.search(rf'<text x="([0-9.]+)"[^>]*text-anchor="end">{re.escape(fmt(top))}<', svg)
+    assert end
+    assert float(end.group(1)) >= measured - 0.5
+
+
+@pytest.mark.parametrize(
+    ("domain", "suffix", "width", "labels"),
+    [
+        ((0, 12000), " WAU", 156, ["0 WAU", "5,000 WAU", "10,000 WAU"]),
+        ((20, 85), " ms", 144, ["20 ms", "60 ms", "80 ms"]),
+        ((-12000, 12000), "%", 128, ["-10,000%", "0%", "10,000%"]),
+        # Here "40 WAU" would run 2px into "20 WAU", and "80 WAU" into "60 WAU".
+        ((20, 85), " WAU", 172, ["20 WAU", "60 WAU"]),
+    ],
+)
+def test_forest_axis_drops_wide_labels_only_when_they_overlap(domain, suffix, width, labels):
+    fmt = Number(decimals=0, suffix=suffix)
+    svg = forest_axis(domain=domain, ref=domain[0], fmt=fmt, theme=DEFAULT, width=width)
+    assert [text for text in re.findall(r"<text[^>]*>([^<]*)<", svg) if text] == labels
+
+
+def test_forest_axis_moves_a_wide_edge_label_inside_the_canvas():
+    # "80%" is 20.2px wide in the macOS system font; its tick is 8.4px from the edge.
+    fmt = Number(decimals=0, suffix="%")
+    svg = forest_axis(domain=(20, 85), ref=20, fmt=fmt, theme=DEFAULT, width=76)
+    label = re.search(r'<text x="([0-9.]+)"[^>]*text-anchor="middle">80%<', svg)
+    assert label
+    assert float(label.group(1)) + 20.2 / 2 <= 76.3
 
 
 def test_empty_sparkline_does_not_render_an_orphaned_y_axis():
@@ -2192,12 +2235,12 @@ def test_sparkline_axis_two_tier_rows_never_collide():
     # end-to-end through sparkline_axis for domains that actually trigger
     # the two-tier layout, checking each row independently (they are
     # vertically separated, so only within-row collisions matter).
-    def row_boxes(items: list[tuple[float, str, str]]) -> list[tuple[float, float]]:
+    def row_boxes(items: list[tuple[float, str, str]]) -> list[_LabelBox]:
         boxes = []
         for x, anchor, text in items:
             w = len(text) * 9.0 * _CHAR_WIDTH_RATIO
             left = x if anchor == "start" else (x - w if anchor == "end" else x - w / 2)
-            boxes.append((left, left + w))
+            boxes.append(_LabelBox(left, left + w, left, left + w))
         return boxes
 
     starts = [
@@ -2478,11 +2521,13 @@ def test_sparkline_axis_legend_ellipsizes_a_long_label_instead_of_overflowing():
     [
         (["Control", "One-page checkout"], ["Control", "One-page checkout"]),
         (["Control", "One-page checkout", "B" * 12], ["Control", "One-page c\u2026"]),
+        # Wide names may use some of the gaps between them.
+        (["Commerce team", "MMMM", "Summer"], ["Commerce team", "MMMM", "Summer"]),
         # These letters are about twice as wide as Latin ones.
         (["Control", "結帳頁面改版測試甲乙"], ["Control", "結帳頁面改版測試甲乙"]),
-        (["Control", "結帳頁面改版測試", "結帳頁面改版測試"], ["Control", "結帳頁面改\u2026"]),
+        (["Control", "結帳頁面改版測試", "結帳頁面改版測試"], ["Control", "結帳頁面改版\u2026"]),
     ],
-    ids=["fits", "overflows", "wide-letters-fit", "wide-letters-overflow"],
+    ids=["fits", "overflows", "wide-names-fit", "wide-letters-fit", "wide-letters-overflow"],
 )
 def test_sparkline_axis_legend_shortens_names_only_when_the_row_is_too_narrow(names, shown):
     svg = sparkline_axis(

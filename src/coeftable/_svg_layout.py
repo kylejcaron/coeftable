@@ -14,36 +14,49 @@ from collections.abc import Callable, Iterable
 # decide whether a label would overrun a boundary, never to lay text out.
 _CHAR_WIDTH_RATIO = 0.6
 
-# Glyph widths as a fraction of font size: about the widest that the macOS system font,
-# Arial and Helvetica draw at 9 to 12px, with the wide ones as in bold text. Lowercase
-# letters left out here are as wide as the mean.
+# Glyph widths as a fraction of font size, as the macOS system font draws them at 9 to
+# 11px. It is the widest font these SVGs usually render in.
 _GLYPH_WIDTHS = {
     char: width
     for chars, width in (
-        ("\u2030", 1.4),
-        ("%@W\u20a9", 1.04),
-        ("Mm", 0.95),
-        ("DGHNOQUw", 0.82),
-        ("ABCEKPRSTVXYZ&", 0.75),
-        ("$\u00a3\u20ac\u00a5\u20b9\u20bd", 0.72),
-        ("023456789", 0.63),
-        ("FJL", 0.6),
-        ("acekosvxyz", 0.55),
-        ('1-*"', 0.5),
-        ("frt()[]{}", 0.4),
+        ("\u2030", 1.31),
+        ("\u2014\u2190\u2192", 0.95),
+        ("W", 0.98),
+        ("%@\u20a9", 0.95),
+        ("Mm", 0.89),
+        ("OQw", 0.79),
+        ("DGHNU", 0.755),
+        ("C&", 0.725),
+        ("\u2026", 0.85),
+        ("ABKRVXYZ", 0.68),
+        ("0234689PST+$\u00a3\u20ac\u00a5\u20b9\u20bd<=>~#\u2212\u00d7", 0.645),
+        ("25Ebdgpq", 0.62),
+        ("7FLce", 0.58),
+        ("Jakvyzsx", 0.55),
+        ('1-*"', 0.49),
+        ("frt()[]{}", 0.385),
         ("Iijl .,:;!'|/\\\u00b7", 0.3),
     )
     for char in chars
 }
 # From this width on, a character is clearly wider than the mean.
-_WIDE = 0.7
+_WIDE = 0.66
+# How much wider glyphs of weight 600 and 700 are.
+_SEMIBOLD = 0.02
+_BOLD = 0.04
+
+# A cut or an overlap of up to this many px hardly shows, so it is no reason to drop or
+# shorten a label, or to refuse a chart.
+_SLIGHT = 1.0
 
 # Minimum horizontal gap (px) between adjacent labels of an axis. Non-zero to absorb
 # `_CHAR_WIDTH_RATIO`'s approximation error, not because 0px would look fine.
 _MIN_LABEL_GAP = 2.0
 
-# Gap (px) between neighbouring entries of a legend.
+# Gap (px) between neighbouring entries of a legend, and how much of it wide characters may
+# use.
 _LEGEND_GAP = 14.0
+_LEGEND_SPARE = 10.0
 
 
 def _glyph_width(char: str) -> float:
@@ -52,53 +65,65 @@ def _glyph_width(char: str) -> float:
     if width is not None:
         return width
     if unicodedata.east_asian_width(char) in "WF":
-        return 1.45 if unicodedata.category(char) == "So" else 1.2  # an emoji, or a letter
+        return 1.45 if unicodedata.category(char) == "So" else 1.02  # an emoji, or a letter
     return 0.8 if char.isupper() else _CHAR_WIDTH_RATIO
 
 
-def _letter_count(text: str) -> float:
-    """Return how many letters of mean width take the room of `text`.
+def _drawn_width(text: str, font_size: float, *, bold: float = 0.0) -> float:
+    """Return the width of `text` in px, summed over its characters.
 
-    That is its length, unless it has a wide character, such as % or M, that its narrow
-    ones do not make up for.
+    `bold` is what the font's weight adds to each: `_SEMIBOLD`, `_BOLD` or nothing.
     """
-    widths = [_glyph_width(char) for char in text]
-    if max(widths, default=0.0) < _WIDE:
-        return len(text)
-    # Rounded, so that a tie with the length is one.
-    return max(len(text), round(sum(widths) / _CHAR_WIDTH_RATIO, 3))
+    return font_size * (sum(map(_glyph_width, text)) + bold * len(text))
 
 
-def _text_width(text: str, font_size: float) -> float:
-    """Return the estimated width of `text` in px."""
-    return _letter_count(text) * font_size * _CHAR_WIDTH_RATIO
+def _extra_width(text: str, font_size: float, *, bold: float = 0.0) -> float:
+    """Return the px that wide characters, such as % or M, add to the mean width of `text`.
 
-
-def _room_needed(text: str, font_size: float, spare: float) -> float:
-    """Return the room `text` must have when a gap of `spare` px beside it may be used too.
-
-    Only what its wide characters add may use the gap, so that they do not crowd out a
-    label, or refuse a whole chart, whose text still fits. Between two labels that both use
-    the gap, `spare` is half of it.
+    Zero without such characters, or when narrow ones make up for them. The ellipsis of a
+    shortened label is not such a character by itself.
     """
+    if all(char == "\u2026" or _glyph_width(char) < _WIDE for char in text):
+        return 0.0
     plain = len(text) * font_size * _CHAR_WIDTH_RATIO
-    return max(plain, _text_width(text, font_size) - spare)
+    return max(_drawn_width(text, font_size, bold=bold) - plain, 0.0)
 
 
-def _clip_label(text: str, max_width: float, font_size: float, *, spare: float = 0.0) -> str:
+def _text_width(text: str, font_size: float, *, gap: float = 0.0, bold: float = 0.0) -> float:
+    """Return the estimated width of `text` in px: a mean width per character, or more.
+
+    What wide characters add may use a `gap` of so many px beside the text, so only the rest
+    of it counts. A layout that would lose something, such as a label, for want of room
+    passes the gap that the text can run into before it is cut or meets its neighbour.
+    """
+    extra = max(_extra_width(text, font_size, bold=bold) - gap, 0.0)
+    return len(text) * font_size * _CHAR_WIDTH_RATIO + extra
+
+
+def _cut(text: str, letters: int) -> str:
+    """Return `text` in at most so many letters, the last an ellipsis when it is cut."""
+    if len(text) <= letters:
+        return text
+    return text[: letters - 1] + "\u2026" if letters > 1 else text[0]
+
+
+def _clip_label(
+    text: str, max_width: float, font_size: float, *, gap: float = 0.0, bold: float = 0.0
+) -> str:
     """Truncate `text` with an ellipsis so that its estimated width fits `max_width` px.
 
-    At least one character is kept. The room itself never widens to fit the label. A whole
-    label may use a gap of `spare` px beside the room, as in `_room_needed`.
+    At least one character is kept. Wide characters may use a `gap` beside the room, as in
+    `_text_width`. The room itself never widens to fit the label.
     """
-    letter = font_size * _CHAR_WIDTH_RATIO
-    room = max(max_width / letter, 1.0)
-    if len(text) <= room and _letter_count(text) <= room + spare / letter:
-        return text
-    kept = text[: int(room) - 1]
-    while kept and _letter_count(kept + "\u2026") > room:
-        kept = kept[:-1]
-    return kept + "\u2026" if kept else text[0]
+    mean = font_size * _CHAR_WIDTH_RATIO
+    letters = min(max(int(max_width / mean), 1), max(len(text), 1))
+    while letters > 1:
+        shown = _cut(text, letters)
+        extra = _extra_width(shown, font_size, bold=bold)
+        if not extra or len(shown) * mean + extra <= max_width + gap + _SLIGHT:
+            break
+        letters -= 1
+    return _cut(text, letters)
 
 
 def _projector(
@@ -138,19 +163,20 @@ def _axis_projector(
 
 
 def _legend_places(
-    entries: Iterable[tuple[float, int]], *, left: float, right: float
+    entries: Iterable[tuple[float, float, int]], *, left: float, right: float
 ) -> list[tuple[int, float]]:
-    """Return the row and x of each legend entry, given its width and its number of lines.
+    """Return the row and x of each legend entry.
 
-    Entries run from `left`, and one that would pass `right` starts a new row. An entry of
-    several lines must be wider than a row, so that it has its rows to itself.
+    Each has a width, the distance to the entry after it and a number of lines. Entries run
+    from `left`, and one that would pass `right` starts a new row. An entry of several lines
+    must be wider than a row, so that it has its rows to itself.
     """
     places: list[tuple[int, float]] = []
     row, x, tall = 0, left, 1
-    for width, lines in entries:
+    for width, step, lines in entries:
         if x > left and x + width > right:
             row, x = row + tall, left
         places.append((row, x))
-        x += width + _LEGEND_GAP
+        x += step
         tall = lines
     return places
