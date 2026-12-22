@@ -1,0 +1,796 @@
+"""Turn a long dataframe into the inputs that waterfalls and driver trees take by hand."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from dataclasses import replace
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
+from itertools import pairwise
+from numbers import Real
+from typing import Any, NamedTuple, cast
+
+import narwhals as nw
+from narwhals.typing import IntoDataFrame
+
+from coeftable.errors import SpecError, missing_columns
+from coeftable.format import coerce_numeric, is_missing
+from coeftable.tooltips import Tooltip, TooltipValues, _field_values
+from coeftable.waterfall import Step, Subtotal
+
+# Text whose order is time order, once every period has the same shape. The first line keeps
+# out day, month, year without separators, such as 20012026 or 200126. The second keeps out
+# times with a UTC offset, whose clock readings are not in time order.
+_YEAR_FIRST = re.compile(
+    r"(?!(19|20)(0[1-9]|1[0-2])((19|20)[0-9]{2}|1[3-9]|[2-9][0-9])(?![0-9]))"
+    r"(?!.*[T :][0-9:.]+-)"
+    r"(19|20)[0-9]{2}[0-9]*([-/ :T.][QW]?[0-9]+|[QW][0-9]+)*Z?"
+)
+
+
+class StepInputs(NamedTuple):
+    """Waterfall inputs with every dataframe column already read.
+
+    Attributes
+    ----------
+    data
+        The entries to draw.
+    tooltip
+        The caller's tooltip, without `fields` once they are resolved.
+    tooltip_values
+        The fields' values, then the caller's own.
+    """
+
+    data: Sequence[Step | Subtotal]
+    tooltip: Tooltip | None
+    tooltip_values: Sequence[TooltipValues]
+
+
+class LevelInputs(NamedTuple):
+    """Driver-tree inputs with every dataframe column already read.
+
+    Attributes
+    ----------
+    series
+        Levels in period order, by node id. Nodes without rows are left out.
+    x
+        The caller's coordinates, or 0, 1, ... with a dataframe.
+    period_label
+        Names a coordinate in `x`.
+    samples
+        Start and end draws by node id, or None.
+    """
+
+    series: Mapping[str, Sequence[float]]
+    x: Sequence[float]
+    period_label: Callable[[float], str]
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None
+
+
+def as_frame(data: object, *, name: str) -> nw.DataFrame[Any] | None:
+    """Return `data` as a narwhals dataframe, or None when it is not a dataframe.
+
+    A lazy or empty dataframe is refused.
+    """
+    frame = nw.from_native(cast(Any, data), pass_through=True)
+    if isinstance(frame, nw.LazyFrame):
+        raise SpecError(f"{name}: data is a lazy dataframe; call `.collect()` first")
+    if not isinstance(frame, nw.DataFrame):
+        return None
+    if frame.is_empty():
+        raise SpecError(f"{name}: the dataframe has no rows")
+    return frame
+
+
+def _require_columns(frame: nw.DataFrame[Any], names: Iterable[str], *, name: str) -> None:
+    """Refuse names that are not columns of `frame`."""
+    available = frame.columns
+    missing = [column for column in dict.fromkeys(names) if column not in available]
+    if missing:
+        index = nw.maybe_get_index(frame)
+        raise missing_columns(
+            missing,
+            available,
+            index_names=() if index is None else tuple(index.names),
+            name=name,
+        )
+
+
+def _first_missing(column: nw.Series[Any]) -> int | None:
+    """Return the first row where a key column is null or NaN, or None.
+
+    The values are checked as well as the null mask, which leaves out NaN and any null
+    held in the categories of a dictionary-encoded column.
+    """
+    if column.dtype == nw.Categorical:
+        # Decoded, so each library marks its own nulls (pandas hands back pd.NA here).
+        column = nw.new_series(column.name, column.to_list(), backend=column.implementation)
+    cells = zip(column.is_null().to_list(), column.to_list(), strict=True)
+    return next((row for row, (null, key) in enumerate(cells) if null or is_missing(key)), None)
+
+
+def _numbers(frame: nw.DataFrame[Any], column: str, *, name: str) -> list[float | None]:
+    """Read a column as floats, with None for each missing value; refuse true/false."""
+    values = frame.get_column(column).to_list()
+    if any(isinstance(value, bool) for value in values):
+        raise SpecError(f"{name}: column {column!r} must be numeric; found true/false values")
+    try:
+        return coerce_numeric(values, subject=f"column {column!r}")
+    except TypeError as error:
+        raise SpecError(f"{name}: {error}") from error
+
+
+def _draw_columns(draw: str | tuple[str, ...] | None) -> tuple[str, ...]:
+    """Return the draw-id columns that `draw` names."""
+    return (draw,) if isinstance(draw, str) else tuple(draw or ())
+
+
+def aligned_draws[Key: Hashable](
+    rows: Iterable[tuple[Key, Hashable, float]],
+    *,
+    name: str,
+    what: str,
+    draw: Sequence[str],
+    split: Callable[[Key], tuple[Hashable, str]] = lambda key: (key, ""),
+) -> dict[Key, tuple[float, ...]]:
+    """Line up every key's draws by draw id.
+
+    Parameters
+    ----------
+    rows
+        ``(key, draw id, value)`` in any order.
+    name
+        The surface to name in errors.
+    what
+        What a key is, for errors, e.g. ``"step"``.
+    draw
+        The columns the draw ids came from.
+    split
+        Returns the part of a key that errors name, and text to end the message with.
+
+    Returns
+    -------
+    dict
+        Each key's draws, all in the order of the first key's ids.
+
+    Raises
+    ------
+    SpecError
+        When a key repeats a draw id or lacks one that another key has.
+    """
+    table: dict[Key, dict[Hashable, float]] = {}
+    for key, draw_id, value in rows:
+        cell = table.setdefault(key, {})
+        if draw_id in cell:
+            named, where = split(key)
+            hint = (
+                '; if ids repeat across chains, name both columns, e.g. draw=("chain", "draw")'
+                if len(draw) == 1
+                else ""
+            )
+            raise SpecError(
+                f"{name}: {what} {named!r} has draw {draw_id!r} more than once{where}{hint}"
+            )
+        cell[draw_id] = value
+    first = next(iter(table), None)
+    if first is None:
+        return {}
+    reference = table[first]
+    for key, cell in table.items():
+        if cell.keys() == reference.keys():
+            continue
+        for short, held, expected in ((key, cell, reference), (first, reference, cell)):
+            absent = [draw_id for draw_id in expected if draw_id not in held]
+            if absent:
+                shown = ", ".join(repr(draw_id) for draw_id in absent[:3])
+                named, where = split(short)
+                raise SpecError(
+                    f"{name}: {what} {named!r} is missing draw{'s' if len(absent) > 1 else ''} "
+                    f"{shown} ({len(absent)} of {len(expected)}){where}"
+                )
+    return {key: tuple(cell[draw_id] for draw_id in reference) for key, cell in table.items()}
+
+
+def _check_keywords(
+    *,
+    name: str,
+    label: str | None,
+    value: str | None,
+    interval: tuple[str, str] | None,
+    samples: str | None,
+    draw: str | tuple[str, ...] | None,
+    subtotals: Mapping[str, str] | None,
+    fields: bool,
+) -> None:
+    """Refuse column keywords that do not describe one shape of step rows."""
+    if label is None:
+        raise SpecError(f"{name}: a dataframe needs label, the column of step names")
+    if (value is None) == (samples is None):
+        raise SpecError(f"{name}: a dataframe needs exactly one of value or samples")
+    if samples is None:
+        if draw is not None:
+            raise SpecError(f"{name}: draw identifies the rows of samples; value has none")
+    else:
+        if not draw:
+            raise SpecError(f"{name}: samples needs draw, the column or columns of draw ids")
+        if interval is not None:
+            raise SpecError(f"{name}: interval goes with value; samples carry their own")
+        if fields:
+            raise SpecError(
+                f"{name}: Tooltip fields need value; with samples a step has many rows"
+            )
+    if interval is not None and (isinstance(interval, str) or len(interval) != 2):
+        raise SpecError(f"{name}: interval must name two columns, (lower, upper)")
+    if subtotals is not None and not isinstance(subtotals, Mapping):
+        raise SpecError(f"{name}: subtotals must be a mapping of subtotal label to step")
+
+
+def _value_steps(
+    frame: nw.DataFrame[Any],
+    labels: Sequence[str],
+    *,
+    name: str,
+    label: str,
+    value: str,
+    interval: tuple[str, str] | None,
+) -> list[Step]:
+    """Read one step per row."""
+    values = _numbers(frame, value, name=name)
+    bounds = None if interval is None else [_numbers(frame, end, name=name) for end in interval]
+    seen: set[str] = set()
+    steps: list[Step] = []
+    for row, (step, change) in enumerate(zip(labels, values, strict=True)):
+        if step in seen:
+            raise SpecError(
+                f"{name}: step {step!r} appears more than once in column {label!r}; "
+                "aggregate to one row per step first"
+            )
+        seen.add(step)
+        if change is None:
+            raise SpecError(f"{name}: step {step!r} has a missing value in column {value!r}")
+        ends = None
+        if bounds is not None:
+            low, high = bounds[0][row], bounds[1][row]
+            if low is not None and high is not None:
+                ends = (low, high)
+            elif low is not None or high is not None:
+                raise SpecError(
+                    f"{name}: step {step!r} has only one end of its interval; "
+                    "supply both ends or neither"
+                )
+        try:
+            steps.append(Step(step, change, interval=ends))
+        except SpecError as error:
+            source = (
+                f"interval columns {interval}" if math.isfinite(change) else f"column {value!r}"
+            )
+            raise SpecError(f"{name}: {error}; check {source}") from error
+    return steps
+
+
+def _draw_cells(
+    frame: nw.DataFrame[Any],
+    subject: Callable[[int], str],
+    *,
+    name: str,
+    value: str,
+    draw: Sequence[str],
+) -> tuple[Sequence[Hashable], list[float]]:
+    """Read every row's draw id and value, naming a row by `subject` when one is missing."""
+    columns = [frame.get_column(column) for column in draw]
+    for column in columns:
+        row = _first_missing(column)
+        if row is not None:
+            raise SpecError(
+                f"{name}: {subject(row)} has a missing draw id in column {column.name!r}"
+            )
+        try:
+            set(column.to_list())
+        except TypeError as error:
+            raise SpecError(
+                f"{name}: column {column.name!r} cannot hold draw ids: its values are lists or "
+                "records; use a number or text column, or a tuple of columns"
+            ) from error
+    ids: Sequence[Hashable] = columns[0].to_list()
+    if len(columns) > 1:
+        ids = list(zip(*(column.to_list() for column in columns), strict=True))
+    values = _numbers(frame, value, name=name)
+    if None in values:
+        row = values.index(None)
+        raise SpecError(
+            f"{name}: {subject(row)} has a missing value in column {value!r} at draw {ids[row]!r}"
+        )
+    return ids, cast(list[float], values)
+
+
+def _draw_steps(
+    frame: nw.DataFrame[Any],
+    labels: Sequence[str],
+    *,
+    name: str,
+    samples: str,
+    draw: Sequence[str],
+) -> list[Step]:
+    """Read one step per label, its draws matched to the other steps' by id."""
+    ids, values = _draw_cells(
+        frame, lambda row: f"step {labels[row]!r}", name=name, value=samples, draw=draw
+    )
+    draws = aligned_draws(zip(labels, ids, values, strict=True), name=name, what="step", draw=draw)
+    try:
+        return [Step(step, samples=values) for step, values in draws.items()]
+    except SpecError as error:
+        raise SpecError(f"{name}: {error}; check column {samples!r}") from error
+
+
+def _with_subtotals(
+    steps: Sequence[Step], subtotals: Mapping[str, str], *, name: str
+) -> list[Step | Subtotal]:
+    """Place each subtotal after the step it names."""
+    after: dict[str, list[Subtotal]] = {step.label: [] for step in steps}
+    for label, step in subtotals.items():
+        if step not in after:
+            raise SpecError(
+                f"{name}: subtotals[{label!r}] names {step!r}, which is not a step; "
+                f"the steps are {list(after)}"
+            )
+        try:
+            after[step].append(Subtotal(label))
+        except SpecError as error:
+            raise SpecError(f"{name}: {error}") from error
+    return [entry for step in steps for entry in (step, *after[step.label])]
+
+
+def step_inputs(
+    data: Sequence[Step | Subtotal] | IntoDataFrame,
+    *,
+    name: str,
+    label: str | None,
+    value: str | None,
+    interval: tuple[str, str] | None,
+    samples: str | None,
+    draw: str | tuple[str, ...] | None,
+    subtotals: Mapping[str, str] | None,
+    tooltip: Tooltip | None,
+    tooltip_values: Sequence[TooltipValues],
+) -> StepInputs:
+    """Read a waterfall's entries and tooltip values from a long dataframe.
+
+    Anything that is not a dataframe is returned as it came, for the caller to check.
+
+    Parameters
+    ----------
+    data
+        Waterfall entries, or a dataframe with one row per step, or per step and draw.
+    name
+        The surface to name in errors.
+    label, value, interval, samples, draw
+        Column names, as `coeftable.plots.waterfall` takes them.
+    subtotals
+        Subtotal label to the step it follows.
+    tooltip, tooltip_values
+        The caller's tooltip, whose `fields` name columns of `data`, and extra values.
+
+    Returns
+    -------
+    StepInputs
+        The inputs to draw.
+
+    Raises
+    ------
+    SpecError
+        When the keywords do not fit the data, or a row is missing, repeated or not
+        numeric.
+    ColumnNotFoundError
+        When a named column is absent.
+    """
+    frame = as_frame(data, name=name)
+    if frame is None:
+        keywords = {
+            "label": label,
+            "value": value,
+            "interval": interval,
+            "samples": samples,
+            "draw": draw,
+            "subtotals": subtotals,
+        }
+        used = [keyword for keyword, given in keywords.items() if given is not None]
+        if used:
+            raise SpecError(
+                f"{name}: {', '.join(used)} can be used only with a dataframe; "
+                "in a list, set them on the Step and Subtotal entries; a pandas Series "
+                "needs `.reset_index()` first"
+            )
+        return StepInputs(cast("Sequence[Step | Subtotal]", data), tooltip, tooltip_values)
+
+    fields = () if tooltip is None else tooltip.fields
+    _check_keywords(
+        name=name,
+        label=label,
+        value=value,
+        interval=interval,
+        samples=samples,
+        draw=draw,
+        subtotals=subtotals,
+        fields=bool(fields),
+    )
+    label = cast(str, label)
+    draws = _draw_columns(draw)
+    named = (label, value, *(interval or ()), samples, *draws, *(f.source for f in fields))
+    _require_columns(frame, (column for column in named if column is not None), name=name)
+
+    names = frame.get_column(label)
+    row = _first_missing(names)
+    if row is not None:
+        raise SpecError(f"{name}: label column {label!r} is missing a value in row {row}")
+    labels = [str(step) for step in names.to_list()]
+    if samples is None:
+        steps = _value_steps(
+            frame, labels, name=name, label=label, value=cast(str, value), interval=interval
+        )
+    else:
+        steps = _draw_steps(frame, labels, name=name, samples=samples, draw=draws)
+    if tooltip is not None and fields:
+        extras = [_field_values(f, frame.get_column(f.source).to_list()) for f in fields]
+        tooltip_values = (*extras, *tooltip_values)
+        tooltip = replace(tooltip, fields=())
+    entries = steps if subtotals is None else _with_subtotals(steps, subtotals, name=name)
+    return StepInputs(entries, tooltip, tooltip_values)
+
+
+def _fixed_offset(value: Any) -> Any:
+    """Return a zone-aware time with its UTC offset fixed, and anything else as it came.
+
+    Python compares two times in one zone by their clock readings, which repeat or go
+    backwards when the clocks change; times with fixed offsets compare as instants.
+    """
+    if isinstance(value, datetime) and (offset := value.utcoffset()) is not None:
+        return value.astimezone(timezone(offset))
+    return value
+
+
+def _node_rows(
+    frame: nw.DataFrame[Any], nodes: Sequence[str], *, name: str, metric: str, x: str
+) -> tuple[nw.DataFrame[Any], list[str], list[Any]]:
+    """Return the rows of `nodes`, with each row's node and period."""
+    metrics = frame.get_column(metric)
+    row = _first_missing(metrics)
+    if row is not None:
+        raise SpecError(f"{name}: metric column {metric!r} is missing a value in row {row}")
+    wanted = set(nodes)
+    keep = [isinstance(node, str) and node in wanted for node in metrics.to_list()]
+    frame = frame.filter(keep)
+    names = frame.get_column(metric).to_list()
+    if not names:
+        raise SpecError(f"{name}: metric column {metric!r} has no rows for any of {list(nodes)}")
+    periods = frame.get_column(x)
+    row = _first_missing(periods)
+    if row is not None:
+        raise SpecError(f"{name}: period column {x!r} is missing a value for {names[row]!r}")
+    return frame, names, [_fixed_offset(period) for period in periods.to_list()]
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (Real, Decimal)) and not isinstance(value, bool)
+
+
+def _period_texts(periods: Sequence[Any]) -> list[str]:
+    """Name each period by its own text, without a time or decimal that says nothing."""
+    if all(isinstance(period, datetime) and period.time() == time.min for period in periods):
+        return [period.date().isoformat() for period in periods]
+    return [
+        str(int(period)) if _is_number(period) and period // 1 == period else str(period)
+        for period in periods
+    ]
+
+
+def _refuse_gaps(periods: Sequence[Any], starts: Sequence[Any], *, name: str, x: str) -> None:
+    """Refuse sorted dates with a hole: noise estimates treat neighbours as one step apart."""
+    gaps = [after - before for before, after in pairwise(starts)]
+    if gaps and max(gaps) > 1.5 * min(gaps):
+        widest = gaps.index(max(gaps))
+        before, after = _period_texts(periods)[widest : widest + 2]
+        raise SpecError(
+            f"{name}: period column {x!r} has no rows between {before} and {after}, a longer "
+            "gap than between its other dates; add the missing rows, or use a text or number "
+            "column to treat the periods as consecutive"
+        )
+
+
+def _period_starts(column: nw.Series[Any], values: Sequence[Any]) -> Sequence[Any] | None:
+    """Return each row's date or time, or None when the column does not hold them.
+
+    Values that mix dates with times, or times with and without a time zone, have no
+    common order, so they do not count.
+    """
+    if all(isinstance(value, date) for value in values):
+        kinds = {(isinstance(v, datetime), getattr(v, "tzinfo", None) is None) for v in values}
+        return values if len(kinds) == 1 else None
+    if column.dtype != nw.Unknown or any(_is_number(value) for value in values):
+        return None
+    # A type without a name in narwhals, such as a pandas Period: use the dates it converts to.
+    try:
+        starts = column.cast(nw.Datetime).to_list()
+    except (TypeError, ValueError, NotImplementedError):
+        return None
+    return starts if len(set(starts)) == len(set(values)) else None
+
+
+def _declared_order(column: nw.Series[Any], *, name: str) -> Iterable[Any] | None:
+    """Return the categories of an ordered category column in order, or None for any other."""
+    dtype = column.dtype
+    if isinstance(dtype, nw.Enum):
+        return dtype.categories
+    if dtype != nw.Categorical:
+        return None
+    # Narwhals reports an ordered Arrow dictionary as an unordered category.
+    if column.implementation.is_pyarrow():
+        # `to_arrow` would merge the chunks' dictionaries, hiding any disagreement.
+        data = column.to_native()
+    else:
+        try:
+            data = column.to_arrow()
+        except (ImportError, TypeError, ValueError, NotImplementedError):
+            # Without pyarrow, or with categories it cannot hold, this is no Arrow dictionary.
+            return None
+    if not data.type.ordered:
+        return None
+    orders = [chunk.dictionary.to_pylist() for chunk in getattr(data, "chunks", (data,))]
+    if any(order != orders[0] for order in orders):
+        raise SpecError(
+            f"{name}: period column {column.name!r} combines ordered categories that differ, "
+            "so they give no single order; give every part the same categories, or convert it "
+            "to text and sort the rows by time"
+        )
+    return dict.fromkeys(orders[0])
+
+
+def _ordered_periods(
+    column: nw.Series[Any], values: Sequence[Any], *, name: str
+) -> tuple[list[Any], bool]:
+    """Return the distinct periods in order, and whether that is only the order of the rows."""
+    starts = _period_starts(column, values)
+    if starts is not None:
+        start = dict(zip(values, starts, strict=True))
+        periods = sorted(start, key=start.__getitem__)
+        _refuse_gaps(periods, [start[period] for period in periods], name=name, x=column.name)
+        return periods, False
+    declared = _declared_order(column, name=name)
+    if declared is not None:
+        used = set(values)
+        return [category for category in declared if category in used], False
+    if all(_is_number(value) and math.isfinite(value) for value in values):
+        return sorted(set(values)), False
+    if all(isinstance(value, str) for value in values):
+        periods = list(dict.fromkeys(values))
+        shapes = {re.sub("[0-9]", "0", period) for period in periods}
+        if len(shapes) == 1 and all(_YEAR_FIRST.fullmatch(period) for period in periods):
+            return sorted(periods), False
+        return periods, True
+    raise SpecError(
+        f"{name}: period column {column.name!r} must hold dates, timestamps, numbers or text, "
+        "all of one kind; convert it to text"
+    )
+
+
+def _node_levels(
+    frame: nw.DataFrame[Any],
+    names: Sequence[str],
+    values: Sequence[Any],
+    text: Mapping[Any, str],
+    *,
+    name: str,
+    value: str,
+) -> dict[str, dict[Any, float]]:
+    """Read each node's level in every period, refusing a repeated or missing one."""
+    table: dict[str, dict[Any, float]] = {}
+    for node, period, level in zip(names, values, _numbers(frame, value, name=name), strict=True):
+        cells = table.setdefault(node, {})
+        if period in cells:
+            raise SpecError(
+                f"{name}: metric {node!r}, period {text[period]} appears more than once; "
+                "aggregate to one row per metric and period first"
+            )
+        if level is None:
+            raise SpecError(
+                f"{name}: metric {node!r}, period {text[period]} has a missing value in "
+                f"column {value!r}"
+            )
+        cells[period] = level
+    for node, cells in table.items():
+        for period in text:
+            if period not in cells:
+                raise SpecError(f"{name}: metric {node!r}, period {text[period]} is missing")
+    return table
+
+
+def _endpoint_draws(
+    frame: nw.DataFrame[Any],
+    nodes: Sequence[str],
+    ends: tuple[Any, Any],
+    text: Mapping[Any, str],
+    *,
+    name: str,
+    metric: str,
+    x: str,
+    value: str,
+    draw: Sequence[str],
+) -> dict[str, tuple[Sequence[float], Sequence[float]]]:
+    """Read each node's draws in the first and last period, all matched by draw id."""
+    _require_columns(frame, (metric, x, value, *draw), name=name)
+    frame, names, periods = _node_rows(frame, nodes, name=name, metric=metric, x=x)
+    sampled = set(names)
+    first, last = ends
+    keep = [period == first or period == last for period in periods]
+    cells = [
+        cell for cell, kept in zip(zip(names, periods, strict=True), keep, strict=True) if kept
+    ]
+    held = set(cells)
+    for node in nodes:
+        for period in ends:
+            if node in sampled and (node, period) not in held:
+                raise SpecError(
+                    f"{name}: metric {node!r} has no draws at {text[period]}; column {x!r} must "
+                    "hold the first and last period of series, as the same type of value"
+                )
+
+    def subject(row: int) -> str:
+        node, period = cells[row]
+        return f"metric {node!r} at {text[period]}"
+
+    ids, values = _draw_cells(frame.filter(keep), subject, name=name, value=value, draw=draw)
+    # One set of ids for every metric at both ends, so draw i is the same draw in all of them.
+    draws = aligned_draws(
+        zip(cells, ids, values, strict=True),
+        name=name,
+        what="metric",
+        draw=draw,
+        split=lambda cell: (cell[0], f" at {text[cell[1]]}"),
+    )
+    return {node: (draws[node, first], draws[node, last]) for node in nodes if node in sampled}
+
+
+def _check_level_mapping(
+    series: object, x: object, samples: object, keywords: Mapping[str, object], *, name: str
+) -> None:
+    """Refuse dataframe-only arguments beside a mapping, and a `series` that is neither."""
+    if not isinstance(series, Mapping):
+        raise SpecError(f"{name}.series must be a mapping or a long dataframe")
+    if samples is not None and not isinstance(samples, Mapping):
+        if as_frame(samples, name=f"{name}.samples") is not None:
+            raise SpecError(f"{name}: samples is a dataframe, so series must be one too")
+        raise SpecError(f"{name}.samples must be a mapping or a long dataframe, or None")
+    used = [keyword for keyword, given in keywords.items() if given is not None]
+    if used:
+        raise SpecError(f"{name}: {', '.join(used)} can be used only with a dataframe")
+    if isinstance(x, str):
+        raise SpecError(
+            f"{name}: x can name a column only with a dataframe; with a mapping, pass the "
+            "coordinates"
+        )
+
+
+def level_inputs(
+    series: object,
+    x: object,
+    *,
+    name: str,
+    nodes: Sequence[str],
+    minimum: int,
+    metric: str | None,
+    value: str | None,
+    period_label: Callable[[Any], str],
+    default_label: Callable[[float], str],
+    samples: object = None,
+    draw: str | tuple[str, ...] | None = None,
+) -> LevelInputs:
+    """Read a driver tree's levels and joint draws from long dataframes.
+
+    Mappings are returned as they came, for the caller to check.
+
+    Parameters
+    ----------
+    series
+        Levels by node id, or a dataframe with one row per period and metric.
+    x
+        Coordinates, or the period column's name.
+    name
+        The surface to name in errors.
+    nodes
+        The node ids to read. Rows of other metrics are ignored.
+    minimum
+        The fewest periods a dataframe may have.
+    metric, value, draw
+        Column names, as `coeftable.graph.DriverWaterfall` takes them.
+    period_label
+        The caller's labels: takes a coordinate in `x`, or a period with a dataframe.
+    default_label
+        The builder's default `period_label`; with a dataframe it stands for the
+        period's own text.
+    samples
+        Start and end draws by node id, a dataframe with one row per period, metric and
+        draw, or None. It must be the same kind as `series`.
+
+    Returns
+    -------
+    LevelInputs
+        The inputs to draw.
+
+    Raises
+    ------
+    SpecError
+        When the arguments do not fit the data, the periods have no order or have a hole,
+        or a row is missing, repeated or not numeric.
+    ColumnNotFoundError
+        When a named column is absent.
+    """
+    source = f"{name}.series"
+    frame = as_frame(series, name=source)
+    if frame is None:
+        keywords = {"metric": metric, "value": value, "draw": draw}
+        _check_level_mapping(series, x, samples, keywords, name=name)
+        return LevelInputs(
+            cast("Mapping[str, Sequence[float]]", series),
+            cast("Sequence[float]", x),
+            period_label,
+            cast("Mapping[str, tuple[Sequence[float], Sequence[float]]] | None", samples),
+        )
+
+    if not isinstance(x, str):
+        raise SpecError(f"{name}: with a dataframe, x must be a column name: the period column")
+    if metric is None:
+        raise SpecError(f"{name}: a dataframe needs metric, the column of node ids")
+    if value is None:
+        raise SpecError(f"{name}: a dataframe needs value, the column of levels")
+    draws = None if samples is None else as_frame(samples, name=f"{name}.samples")
+    if samples is None:
+        if draw is not None:
+            raise SpecError(f"{name}: draw identifies the rows of samples; there are none")
+    elif draws is None:
+        raise SpecError(f"{name}: samples must be a dataframe when series is one")
+    elif not draw:
+        raise SpecError(f"{name}: samples needs draw, the column or columns of draw ids")
+
+    _require_columns(frame, (x, metric, value), name=source)
+    frame, names, values = _node_rows(frame, nodes, name=source, metric=metric, x=x)
+    periods, by_row = _ordered_periods(frame.get_column(x), values, name=source)
+    if len(periods) < minimum:
+        raise SpecError(
+            f"{source}: period column {x!r} has {len(periods)} "
+            f"period{'s' if len(periods) > 1 else ''}; at least {minimum} are needed"
+        )
+    text = dict(zip(periods, _period_texts(periods), strict=True))
+    table = _node_levels(frame, names, values, text, name=source, value=value)
+    if by_row:
+        # When every metric agrees, the order is also that of the first appearances, `periods`.
+        order = list(table[names[0]])
+        for node, cells in table.items():
+            if list(cells) != order:
+                raise SpecError(
+                    f"{source}: metric {node!r} lists the periods of column {x!r} in another "
+                    f"order than {names[0]!r}; sort the rows by time, or use a date column"
+                )
+
+    def label(position: float) -> str:
+        period = periods[int(position)]
+        return text[period] if period_label is default_label else period_label(period)
+
+    return LevelInputs(
+        {node: [table[node][period] for period in periods] for node in nodes if node in table},
+        [float(position) for position in range(len(periods))],
+        label,
+        None
+        if draws is None
+        else _endpoint_draws(
+            draws,
+            nodes,
+            (periods[0], periods[-1]),
+            text,
+            name=f"{name}.samples",
+            metric=metric,
+            x=x,
+            value=value,
+            draw=_draw_columns(draw),
+        ),
+    )

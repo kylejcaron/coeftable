@@ -546,7 +546,7 @@ def _without(samples: dict, node: str) -> dict:
         ),
         ("+", lambda s: s, {"intervals": {"a": (1.0, 2.0)}}, "cannot be combined"),
         ("+", lambda s: s, {"total_interval": (1.0, 2.0)}, "cannot be combined"),
-        ("+", lambda s: [("p", s["p"])], {}, "samples must be a mapping"),
+        ("+", lambda s: [("p", s["p"])], {}, "samples must be a mapping or a long dataframe"),
     ],
     ids=[
         "missing_child",

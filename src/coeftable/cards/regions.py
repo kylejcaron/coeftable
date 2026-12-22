@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, cast, runtime_checkable
 
+from narwhals.typing import IntoDataFrame
+
+from coeftable._long_frame import step_inputs
 from coeftable._waterfall_svg import _emitter_layout, render_waterfall
 from coeftable.annotations import (
     Dash,
@@ -775,9 +778,29 @@ class Waterfall(Region):
     raise here, before the card is built. ``observed_total`` is a single number;
     per-draw observed totals are not accepted. ``tooltip_values`` holds one value per
     `Step` and requires ``tooltip``.
+
+    ``data`` may instead be a long dataframe::
+
+        Waterfall(df, label="driver", value="contribution")
+
+    It is read through these keywords:
+
+    - ``label``: column of step names; one row per step, or one per step and draw.
+    - ``value``: column of changes; one row per step.
+    - ``interval``: columns ``(lower, upper)``, with ``value``; one row per step.
+    - ``samples``: column of draws, instead of ``value``; one row per step and draw.
+    - ``draw``: column, or tuple of columns, identifying each draw of ``samples``.
+    - ``subtotals``: subtotal label to the step it follows, for either row shape.
+
+    ``tooltip`` may then have fields, which name columns with one row per step. The
+    dataframe is read once, here: the region stores the resulting entries, tooltip and
+    tooltip values, and resets these keywords to None. To give a copy another dataframe
+    with `dataclasses.replace`, name its columns again; if the tooltip has fields, also
+    pass ``tooltip`` and ``tooltip_values`` again, or the copy keeps the first
+    dataframe's values.
     """
 
-    data: Sequence[Step | Subtotal]
+    data: Sequence[Step | Subtotal] | IntoDataFrame
     observed_total: float | None = None
     residual_label: str = "Unexplained"
     total_interval: tuple[float, float] | None = None
@@ -794,13 +817,37 @@ class Waterfall(Region):
     height: int | None = None
     tooltip: Tooltip | None = None
     tooltip_values: Sequence[TooltipValues] = ()
+    label: str | None = None
+    value: str | None = None
+    interval: tuple[str, str] | None = None
+    samples: str | None = None
+    draw: str | tuple[str, ...] | None = None
+    subtotals: Mapping[str, str] | None = None
     _layout: WaterfallLayout = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Snapshot the entries and lay them out, so invalid input fails here."""
-        _set(self, "data", _canonical(self.data, name="Waterfall.data"))
-        layout = _emitter_layout(
+        inputs = step_inputs(
             self.data,
+            name="Waterfall",
+            label=self.label,
+            value=self.value,
+            interval=self.interval,
+            samples=self.samples,
+            draw=self.draw,
+            subtotals=self.subtotals,
+            tooltip=self.tooltip,
+            tooltip_values=self.tooltip_values,
+        )
+        entries = cast(
+            "tuple[Step | Subtotal, ...]", _canonical(inputs.data, name="Waterfall.data")
+        )
+        _set(self, "data", entries)
+        _set(self, "tooltip", inputs.tooltip)
+        for name in ("label", "value", "interval", "samples", "draw", "subtotals"):
+            _set(self, name, None)
+        layout = _emitter_layout(
+            entries,
             observed_total=self.observed_total,
             residual_label=self.residual_label,
             total_interval=self.total_interval,
@@ -817,9 +864,9 @@ class Waterfall(Region):
             height=self.height,
         )
         _set(self, "_layout", layout)
-        extras = _canonical(self.tooltip_values, name="Waterfall.tooltip_values")
+        extras = _canonical(inputs.tooltip_values, name="Waterfall.tooltip_values")
         _set(self, "tooltip_values", extras)
-        steps = sum(isinstance(entry, Step) for entry in self.data)
+        steps = sum(isinstance(entry, Step) for entry in entries)
         _validate_plot_tooltip(self.tooltip, self.tooltip_values, size=steps)
         for name in ("total_interval", "domain"):
             value = getattr(self, name)

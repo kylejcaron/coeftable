@@ -24,8 +24,11 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import cast
+from typing import Any, cast
 
+from narwhals.typing import IntoDataFrame
+
+from coeftable._long_frame import level_inputs
 from coeftable.cards import (
     DEFAULT_CHROME,
     Adornment,
@@ -185,7 +188,6 @@ class _HonestyOutcome:
 
 
 def _validate_scalars(
-    series: object,
     titles: object,
     breakouts: object,
     fmt: object,
@@ -196,8 +198,6 @@ def _validate_scalars(
     strip_title: object,
     period_label: object,
 ) -> None:
-    if not isinstance(series, Mapping):
-        raise SpecError("DriverTree.series must be a mapping")
     if not isinstance(titles, Mapping):
         raise SpecError("DriverTree.titles must be a mapping")
     if not isinstance(breakouts, Mapping):
@@ -1127,11 +1127,11 @@ def _derive_layer_gap(wires: list[Wire], chrome: CardChrome) -> int:
 
 
 def DriverTree(
-    series: Mapping[str, Sequence[float]],
+    series: Mapping[str, Sequence[float]] | IntoDataFrame,
     titles: Mapping[str, str],
     breakouts: Mapping[str, Sequence[Breakout]],
     fmt: Format,
-    x: Sequence[float],
+    x: Sequence[float] | str,
     events: Sequence[TimelineEvent] = (),
     direction: Direction = "higher_is_better",
     theme: Theme = DEFAULT,
@@ -1140,7 +1140,10 @@ def DriverTree(
     level_fmt: Format = _LEVEL_FORMAT,
     caption: str | None = None,
     strip_title: str | None = None,
-    period_label: Callable[[float], str] = default_period_label,
+    period_label: Callable[[Any], str] = default_period_label,
+    *,
+    metric: str | None = None,
+    value: str | None = None,
 ) -> GraphReport:
     """Build a complete driver-tree report from level series and breakouts.
 
@@ -1153,19 +1156,39 @@ def DriverTree(
     visible at a time -- proven by the kernel's shared-slot rules, not by
     hiding logic this module invents.
 
+    ``series`` holds each node's levels, either as a mapping of node id to
+    numbers or as a long dataframe with one row per period and metric. With a
+    dataframe, ``x`` names the period column, ``metric`` the column of node
+    ids and ``value`` the column of levels; all three are required, and
+    ``metric`` and ``value`` cannot be used with a mapping. Rows of metrics
+    outside ``breakouts`` are ignored::
+
+        DriverTree(levels, titles, breakouts, fmt, "period", metric="metric", value="value")
+
     ``fmt`` formats edge contribution labels (commonly a percentage share
     of the parent's change). ``level_fmt`` formats each card's own raw
     level -- the value plotted by its sparkline trend and its endpoint
     label -- and defaults to a plain, unsigned number since a level is
     dollars, users, or a ratio, never a contribution share.
 
-    ``x`` must be strictly increasing and evenly spaced (no duplicate,
+    With a mapping, ``x`` must be strictly increasing and evenly spaced (no duplicate,
     descending, or irregular coordinates): a caller-supplied caption's
     ``{periods}`` placeholder, if used, describes the realized change over
     ``x[-1] - x[0]`` periods, and every credibility statistic downstream
     treats each adjacent pair as one equal noise-model period, so unevenly
     spaced ``x`` would silently mis-scale those statistics rather than
     generalizing them, and is rejected instead.
+
+    With a dataframe the periods are numbered 0, 1, ... in order, and an
+    event's ``at`` is that number. Dates, numbers, pandas periods and ordered
+    categories are sorted, and so is text that starts with a four-digit year
+    and otherwise holds only digits and separators, such as ``2026-Q1``,
+    ``2026-W05``, ``2026/03``, ``20260301`` or ``2026-03-01T00:00``, when every
+    period has the same shape. Other text keeps the order of its rows, which
+    must be the same for every metric; that includes times with a UTC offset
+    and dates such as ``20012026`` that read as day, month, year. Every metric
+    needs exactly one value per period, and dates with a hole are refused. A
+    number or text period that is absent for every metric cannot be detected.
 
     ``caption`` is optional text placed on the root card. It defaults to
     ``None``, so nothing renders unless a caller supplies one -- this
@@ -1178,14 +1201,17 @@ def DriverTree(
     replacement, never `str.format`, so any other brace in the string is
     left untouched rather than risking a format error).
 
-    ``period_label`` maps a zero-based period index to display text, and
-    defaults to :func:`coeftable.graph.timeline.default_period_label`
-    (``W1``, ``W2``, ...). It is forwarded to the shared event strip, where
-    it labels tick marks and each event pin, and is also passed as every
-    card's own sparkline ``axis_fmt``, so the strip and every card's x axis
-    always agree. This is the one parameter that makes the report
-    period-neutral: supply a callable such as ``lambda i: f"M{int(i) + 1}"``
-    to relabel monthly, daily, or quarterly data instead of weeks.
+    ``period_label`` returns the text for a period. With a mapping it
+    receives a coordinate in ``x``, and defaults to
+    :func:`coeftable.graph.timeline.default_period_label` (``W1``, ``W2``,
+    ... for ``x`` counted from zero); supply a callable such as
+    ``lambda i: f"M{int(i) + 1}"`` to label monthly, daily, or quarterly data.
+    With a dataframe it receives the period column's own value, for example
+    ``lambda d: f"{d:%b %Y}"`` for dates, and defaults to that value's text. A
+    time with a time zone arrives with a fixed UTC offset instead of the
+    zone's name. A position between two periods takes the earlier one's
+    label. The same text labels the shared event strip's ticks and pins and
+    every card's own sparkline x axis, so they always agree.
 
     ``strip_title`` is optional text placed above the shared event strip, and
     likewise defaults to ``None`` -- the strip carries whatever events the
@@ -1205,7 +1231,6 @@ def DriverTree(
     data still renders muted with a ``" · ns"`` marker.
     """
     _validate_scalars(
-        series,
         titles,
         breakouts,
         fmt,
@@ -1216,11 +1241,22 @@ def DriverTree(
         strip_title,
         period_label,
     )
-    x_values, x_domain, periods = _prepare_x(x)
-
     breakout_map = _build_breakout_map(breakouts)
     topology = _build_topology(breakout_map)
-    node_series = _collect_node_series(topology, series, titles, x_values)
+    levels = level_inputs(
+        series,
+        x,
+        name="DriverTree",
+        nodes=topology.node_order,
+        minimum=3,
+        metric=metric,
+        value=value,
+        period_label=period_label,
+        default_label=default_period_label,
+    )
+    period_label = levels.period_label
+    x_values, x_domain, periods = _prepare_x(levels.x)
+    node_series = _collect_node_series(topology, levels.series, titles, x_values)
     # An undeclared operator is derived from the series just collected. The
     # node set does not change, so only the map and the topology that indexes
     # it are rebuilt; `node_series` stays valid.

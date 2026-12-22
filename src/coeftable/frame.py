@@ -9,13 +9,13 @@ from typing import Any
 
 import narwhals as nw
 
+from coeftable.errors import missing_columns
 from coeftable.grid import AssembledRows, Grid, assemble_rows, build_grid
 from coeftable.spec import (
     CardColumn,
     Cell,
     CoefTable,
     Column,
-    ColumnNotFoundError,
     Footer,
     Forest,
     Prepared,
@@ -92,9 +92,7 @@ def _check_columns(frame: nw.DataFrame, table: CoefTable) -> None:
     available = list(frame.columns)
     missing = [n for n in _required_columns(table) if n not in available]
     if missing:
-        raise ColumnNotFoundError(
-            f"Columns {missing} are not in the frame. Available columns: {available}."
-        )
+        raise missing_columns(missing, available)
 
 
 def _output_name(column: Column, split: Any) -> str:

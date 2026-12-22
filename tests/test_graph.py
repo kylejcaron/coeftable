@@ -773,6 +773,7 @@ def test_every_graph_module_imports_only_foundation_or_cards_roots():
         "annotations",
         "errors",
         # Foundation-layer plot modules `DriverWaterfall` draws through.
+        "_long_frame",
         "waterfall",
         "_waterfall_svg",
         "tooltips",

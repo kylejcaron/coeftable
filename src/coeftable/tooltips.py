@@ -52,7 +52,8 @@ class TooltipValues:
 class Tooltip:
     """Enable observation inspection with optional fields and value/x formatters.
 
-    Fields bind dataframe columns; direct plots instead accept TooltipValues.
+    Fields bind columns of the dataframe that a table or waterfall is drawn from;
+    plots given plain values accept TooltipValues instead.
     ``value_label`` names the emphasized primary value; ``x_label`` names the
     sparkline observation coordinate. Labels default to ``Value`` and ``x``.
     Configured values are disclosed to the browser, including off-scale samples.
@@ -77,6 +78,13 @@ class Tooltip:
         if not isinstance(self.value_label, str) or not isinstance(self.x_label, str):
             raise SpecError("Tooltip value and x labels must be strings.")
         object.__setattr__(self, "fields", fields)
+
+
+def _field_values(field: TooltipField, column: Sequence[Any]) -> TooltipValues:
+    """Bind a field to its column's values, labelled by the column unless renamed."""
+    return TooltipValues(
+        field.label if field.label is not None else field.source, column, field.fmt
+    )
 
 
 def format_tooltip_values(
