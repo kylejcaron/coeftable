@@ -647,17 +647,10 @@ def test_own_axis_matches_the_separate_one(x, options, by_hand):
         assert _size(drawn) == (0, 40 + _size(axis)[1], _size(plot)[2])
 
 
-def test_clipped_lines_stay_out_of_the_axis_and_legend():
-    drawn = [
-        _multi(show_axis=True, domain=(1.1, 1.5), height=height, inset=inset)
-        for height, inset in ((30, 3), (60, 3), (60, 0))
-    ]
-    for svg, height in zip(drawn, (30, 60, 60), strict=True):
-        frame = re.findall(r'<g clip-path="url\(#([^)]*)\)"><', svg)[0]
-        assert f'id="{frame}"><rect x="0" y="0" width="220" height="{height}"/>' in svg
-    # An id used twice on a page must mean the same rectangle each time.
-    defined = set(re.findall(r'<clipPath id="([^"]*)">(.*?)</clipPath>', "".join(drawn)))
-    assert len(dict(defined)) == len(defined)
+def test_clipped_lines_stay_in_the_plot_without_an_id():
+    options: dict[str, Any] = {"domain": (1.1, 1.5), "height": 60}
+    frame = f'<svg width="220" height="60" overflow="hidden">{_inside(_multi(**options))}</svg>'
+    assert frame in _multi(show_axis=True, **options)
 
 
 COLORS = [DEFAULT.series_color(index) for index in range(3)]
@@ -703,6 +696,12 @@ def _named(*names, y=Y):
             ["#111111", "#222222"],
             2,
         ),
+        (
+            lambda **axis: sparkline_multi(_named("測" * 40, "結帳" * 6, "🚀" * 12), **axis),
+            ["測" * 18 + "\u2026", "結帳" * 6, "🚀" * 12],
+            ["#111111", "#222222", "#333333"],
+            3,
+        ),
         (lambda **axis: sparkline_multi(_named("", "b"), **axis), ["b"], ["#222222"], 1),
         (lambda **axis: sparkline_multi(_named("a"), **axis), [], [], 0),
         (
@@ -714,16 +713,27 @@ def _named(*names, y=Y):
             0,
         ),
     ],
-    ids=["frame", "colors", "missing", "wraps", "too-wide", "unnamed", "one", "one-drawn"],
+    ids=[
+        "frame",
+        "colors",
+        "missing",
+        "wraps",
+        "too-wide",
+        "wide-letters",
+        "unnamed",
+        "one",
+        "one-drawn",
+    ],
 )
 def test_own_legend(draw, names, colors, rows):
-    plot, drawn = draw(), draw(show_axis=True)
-    assert _legend(drawn) == (list(zip(names, colors, strict=True)), rows)
-    assert _inside(plot) in drawn
-    top, height, _ = _size(drawn)
     axis = sparkline_axis(x_domain=(MONTHS[0], MONTHS[-1]), fmt=DateAxis(), theme=DEFAULT)
-    assert (top < 0) == bool(rows)
-    assert height == -top + 30 + _size(axis)[1]
+    for tooltip in (None, Tooltip()):
+        plot, drawn = draw(tooltip=tooltip), draw(tooltip=tooltip, show_axis=True)
+        assert _legend(drawn) == (list(zip(names, colors, strict=True)), rows)
+        assert _inside(plot) in drawn
+        top, height, _ = _size(drawn)
+        assert (top < 0) == bool(rows)
+        assert height == -top + 30 + _size(axis)[1]
 
 
 def test_nothing_to_draw_has_no_axis_or_legend():

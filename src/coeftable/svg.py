@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -1726,11 +1727,8 @@ def _add_axis_and_legend(
     line that leaves its range is also drawn faintly beyond it.
     """
     if clip:
-        frame_id = f"plot{width}_{height}"
-        plot = (
-            f'<clipPath id="{frame_id}"><rect x="0" y="0" width="{width}" '
-            f'height="{height}"/></clipPath><g clip-path="url(#{frame_id})">{plot}</g>'
-        )
+        # Not a <clipPath>: browsers drop one whose id is first defined by a hidden plot.
+        plot = f'<svg width="{width}" height="{height}" overflow="hidden">{plot}</svg>'
     axis_parts, axis_height = _sparkline_axis_parts(
         x_domain,
         fmt=axis_fmt or (DateAxis() if temporal else Number()),
@@ -2517,9 +2515,28 @@ _LEGEND_CHIP_GAP = 14.0
 _LEGEND_MAX_LABEL_WIDTH = 60.0
 
 
+def _letter_count(text: str) -> int:
+    """Return the length of `text`, counting each wide character, such as 測 or 🚀, as two."""
+    return len(text) + sum(unicodedata.east_asian_width(char) in "WF" for char in text)
+
+
+def _clip_name(text: str, max_width: float) -> str:
+    """Shorten a legend name as `_clip_label` does, allowing for wide characters."""
+    budget = max(int(max_width / (9.0 * _CHAR_WIDTH_RATIO)), 1)
+    if _letter_count(text) <= budget:
+        return text
+    if budget == 1:
+        return text[0]
+    # Without wide characters the first cut already fits.
+    text = text[: budget - 1]
+    while _letter_count(text) > budget - 1:
+        text = text[:-1]
+    return text + "\u2026"
+
+
 def _legend_chip_width(text: str) -> float:
     """Return the estimated width of a swatch and its name."""
-    return _LEGEND_SWATCH + _LEGEND_SWATCH_GAP + len(text) * 9.0 * _CHAR_WIDTH_RATIO
+    return _LEGEND_SWATCH + _LEGEND_SWATCH_GAP + _letter_count(text) * 9.0 * _CHAR_WIDTH_RATIO
 
 
 def _place_legend(texts: Sequence[str], *, inset: int, right: int) -> list[tuple[int, float]]:
@@ -2554,10 +2571,10 @@ def _render_legend(
         return x + _legend_chip_width(text) <= right
 
     room = right - inset - _legend_chip_width("")
-    texts = [label if fits(label, inset) else _clip_label(label, room, 9.0) for label in labels]
+    texts = [label if fits(label, inset) else _clip_name(label, room) for label in labels]
     places = _place_legend(texts, inset=inset, right=right)
     if not wrap and (texts != labels or places[-1][0] > 0):
-        texts = [_clip_label(label, _LEGEND_MAX_LABEL_WIDTH, 9.0) for label in labels]
+        texts = [_clip_name(label, _LEGEND_MAX_LABEL_WIDTH) for label in labels]
         places = _place_legend(texts, inset=inset, right=right)
 
     parts: list[str] = []

@@ -2480,8 +2480,11 @@ def test_sparkline_axis_legend_ellipsizes_a_long_label_instead_of_overflowing():
     [
         (["Control", "One-page checkout"], ["Control", "One-page checkout"]),
         (["Control", "One-page checkout", "B" * 12], ["Control", "One-page c\u2026"]),
+        # These letters are about twice as wide as Latin ones.
+        (["Control", "結帳頁面改版測試甲乙"], ["Control", "結帳頁面改版測試甲乙"]),
+        (["Control", "結帳頁面改版測試", "結帳頁面改版測試"], ["Control", "結帳頁面改\u2026"]),
     ],
-    ids=["fits", "overflows"],
+    ids=["fits", "overflows", "wide-letters-fit", "wide-letters-overflow"],
 )
 def test_sparkline_axis_legend_shortens_names_only_when_the_row_is_too_narrow(names, shown):
     svg = sparkline_axis(
