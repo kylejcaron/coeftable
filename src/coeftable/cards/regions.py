@@ -52,7 +52,7 @@ from coeftable.svg import (
     sparkline_bar,
 )
 from coeftable.theme import Direction, Role, Theme, _dotplot_color_domain, role_for
-from coeftable.tooltips import Tooltip, TooltipValues, _resolved_tooltip
+from coeftable.tooltips import Tooltip, TooltipValues, _require_positional, _resolved_tooltip
 from coeftable.waterfall import Level, Step, Subtotal, WaterfallLayout
 
 _DEFAULT_FORMAT = Number()
@@ -777,7 +777,9 @@ class Waterfall(Region):
     which the card supplies, and renders exactly what it renders. Invalid entries
     raise here, before the card is built. ``observed_total`` is a single number;
     per-draw observed totals are not accepted. ``tooltip_values`` holds one value per
-    `Step` and requires ``tooltip``.
+    `Step`, in input order or as a mapping of step label to value, and requires
+    ``tooltip``. A mapping is matched once, here: to give a copy other steps with
+    `dataclasses.replace`, pass ``tooltip_values`` again.
 
     ``data`` may instead be a long dataframe::
 
@@ -846,8 +848,14 @@ class Waterfall(Region):
         _set(self, "tooltip", inputs.tooltip)
         for name in ("label", "value", "interval", "samples", "draw", "subtotals"):
             _set(self, name, None)
-        layout = _emitter_layout(
+        extras = cast(
+            "tuple[TooltipValues, ...]",
+            _canonical(inputs.tooltip_values, name="Waterfall.tooltip_values"),
+        )
+        layout, extras = _emitter_layout(
             entries,
+            name="Waterfall",
+            tooltip_values=extras,
             observed_total=self.observed_total,
             residual_label=self.residual_label,
             total_interval=self.total_interval,
@@ -864,7 +872,6 @@ class Waterfall(Region):
             height=self.height,
         )
         _set(self, "_layout", layout)
-        extras = _canonical(inputs.tooltip_values, name="Waterfall.tooltip_values")
         _set(self, "tooltip_values", extras)
         steps = sum(isinstance(entry, Step) for entry in entries)
         _validate_plot_tooltip(self.tooltip, self.tooltip_values, size=steps)
@@ -898,5 +905,6 @@ def _validate_plot_tooltip(
     if tooltip is not None and tooltip.fields:
         raise SpecError("Regions require TooltipValues, not unresolved Tooltip.fields.")
     for extra in fields:
+        _require_positional(extra, context="Region tooltip")
         if not isinstance(extra, TooltipValues) or len(extra.values) != size:
             raise SpecError("Region tooltip values must align with plot observations.")

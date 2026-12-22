@@ -365,6 +365,9 @@ def test_subtotals_and_tooltips():
         assert labels[-2:] == ["Own change", "Note"]
         assert point["extras"][-2:] == [["Own change", text or "\u2014"], ["Note", extra]]
 
+    by_id = TooltipValues("Note", {"c": "z", "a": "x", "b": "y"})
+    assert _svg(_card(case, tooltip=Tooltip(), tooltip_values=(by_id,))) == _svg(card)
+
     named = _payload(_svg(_card(case, tooltip=Tooltip(value_label="pp"))))
     assert named["labels"]["value"] == "pp"
 

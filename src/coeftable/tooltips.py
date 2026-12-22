@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any
+from types import MappingProxyType
+from typing import Any, cast
 
 from coeftable.errors import SpecError
 from coeftable.format import Format
@@ -32,20 +34,30 @@ class TooltipField:
 
 @dataclass(frozen=True)
 class TooltipValues:
-    """Supply one extra measure aligned to a direct plot's observations."""
+    """Supply one extra measure for a direct plot's observations.
+
+    A sequence of ``values`` is matched to the observations by position. Waterfalls
+    also take a mapping of name to value, matched by child id in `DriverWaterfall` and
+    by step label in ``waterfall`` and ``Waterfall``::
+
+        TooltipValues("Owner", dict(zip(info["metric"], info["owner"])))
+    """
 
     label: str
-    values: Sequence[Any]
+    values: Sequence[Any] | Mapping[str, Any]
     fmt: Callable[[Any], str] = str
 
     def __post_init__(self) -> None:
-        """Snapshot aligned values and validate their presentation declaration."""
+        """Snapshot the values and validate their presentation declaration."""
         if not isinstance(self.label, str) or not callable(self.fmt):
             raise SpecError("Tooltip values require a string label and callable formatter.")
+        if isinstance(self.values, Mapping):
+            object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
+            return
         try:
             object.__setattr__(self, "values", tuple(self.values))
         except TypeError as error:
-            raise SpecError("Tooltip values must be a sequence.") from error
+            raise SpecError("Tooltip values must be a sequence or a mapping.") from error
 
 
 @dataclass(frozen=True)
@@ -87,6 +99,67 @@ def _field_values(field: TooltipField, column: Sequence[Any]) -> TooltipValues:
     )
 
 
+def _match_by_name(
+    fields: Sequence[TooltipValues], names: Sequence[str], *, surface: str, what: str
+) -> Sequence[TooltipValues]:
+    """Put values given by name in the order of `names`.
+
+    Anything else is returned as it came, for the caller to check.
+
+    Parameters
+    ----------
+    fields
+        The caller's extra measures.
+    names
+        The name of each observation, in input order.
+    surface
+        The surface to name in errors.
+    what
+        What `names` are, in the plural, for errors.
+
+    Raises
+    ------
+    SpecError
+        When a mapping lacks one of `names` or has another name, or `names` repeat.
+    """
+    if not isinstance(fields, Iterable):
+        return fields
+    matched: list[TooltipValues] = []
+    for field in fields:
+        if not isinstance(field, TooltipValues) or not isinstance(field.values, Mapping):
+            matched.append(field)
+            continue
+        given = cast(Mapping[str, Any], field.values)
+        subject = f"{surface}.tooltip_values[{field.label!r}]"
+        repeated = [name for name, count in Counter(names).items() if count > 1]
+        if repeated:
+            raise SpecError(
+                f"{subject} cannot be matched by name: {repeated} appear more than once in "
+                f"the {what}; pass a sequence with one value for each"
+            )
+        missing = [name for name in names if name not in given]
+        known = set(names)
+        unknown = [name for name in given if name not in known]
+        problems = []
+        if missing:
+            problems.append(f"is missing {missing}")
+        if unknown:
+            problems.append(f"names {unknown}, which are not {what}")
+        if problems:
+            raise SpecError(f"{subject} {' and '.join(problems)}")
+        matched.append(replace(field, values=[given[name] for name in names]))
+    return tuple(matched)
+
+
+def _require_positional(field: object, *, context: str) -> None:
+    """Refuse values given by name where observations have no names to match."""
+    if isinstance(field, TooltipValues) and isinstance(field.values, Mapping):
+        raise SpecError(
+            f"{context}: tooltip field {field.label!r} has values by name, which only "
+            "waterfalls can match; pass a sequence with one value per observation."
+        )
+
+
 def format_tooltip_values(
     fields: Sequence[TooltipValues], *, size: int, context: str
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
@@ -99,13 +172,14 @@ def format_tooltip_values(
     for field in fields:
         if not isinstance(field, TooltipValues):
             raise SpecError(f"{context}: extras must be TooltipValues declarations.")
+        _require_positional(field, context=context)
         if len(field.values) != size:
             raise SpecError(
                 f"{context}: tooltip field {field.label!r} has {len(field.values)} values; "
                 f"expected {size}."
             )
         texts: list[str] = []
-        for value in field.values:
+        for value in cast(Sequence[Any], field.values):
             backend_null = type(value).__module__.startswith("pandas.") and type(
                 value
             ).__name__ in ("NAType", "NaTType")

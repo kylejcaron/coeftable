@@ -653,6 +653,26 @@ fixed order unless you add `maintain_order=True`. After a pandas
 `groupby(...).agg(...)`, call `.reset_index()` to turn the group labels back
 into columns.
 
+To choose the order yourself, sort by a list of drivers:
+
+```python
+import pandas as pd
+
+order = ["Avg order value", "Traffic", "Conversion rate"]
+
+# polars
+ordered = drivers.sort(pl.col("driver").cast(pl.Enum(order)))
+
+# pandas
+df = pd.DataFrame(drivers.to_dict(as_series=False))
+df["driver"] = pd.Categorical(df["driver"], order)
+ordered = df.sort_values("driver")
+```
+
+Both report a driver missing from `order`: polars raises an error naming it;
+pandas blanks its label (pandas 3 also warns), and `waterfall` then refuses the
+missing label. `.loc[order]` silently drops that driver instead.
+
 For a hand-written chart, pass a list instead, such as
 `waterfall([Step("Traffic", 5.2), Step("Conversion rate", 4.1)])`. Import
 `Step`, `Subtotal` and `Level` from `coeftable.plots`; they are not in the
@@ -668,7 +688,8 @@ overrides one bar.
 A `Waterfall` region reads its dataframe once, when you create it. To copy it
 onto another one with `dataclasses.replace(region, data=other, ...)`, name the
 columns and any `subtotals` again. If its tooltip has fields, also pass
-`tooltip` and `tooltip_values` again (`tooltip_values=()` if you had none).
+`tooltip` and `tooltip_values` again (`tooltip_values=()` if you had none);
+values given by name were matched to the first steps, so pass those again too.
 
 **Pass unrounded steps and let `fmt` round.** `observed_total=` names the
 measured total; when the steps do not add up to it, a residual step
@@ -967,16 +988,20 @@ Other direct plots and regions, and `DriverWaterfall`, reject
 
 **Waterfalls.** With a dataframe that has one row per step, name extra columns
 in `Tooltip(fields=...)`, as below. With a list or `samples=`, pass
-`tooltip_values` with one value per step, in input order. Subtotal, residual
-and total bars take no extras. Each value stays with its step through
-`order="magnitude"`. A folded step's extras are not shown: the fold bar lists
-its members with their values instead. Change bars also show their share of
-the total change (omitted when the total change formats to zero) and the
-running total they reach.
-`DriverWaterfall` takes `tooltip_values` with one value per child, in the
-breakout's order, even when its levels come from a dataframe. It lists each
-child's own percent change first, and labels the primary value
-"Contribution" unless `value_label` is set.
+`tooltip_values` with one value per step, in input order, or a mapping of step
+label to value. Subtotal, residual and total bars take no extras. Each value
+stays with its step through `order="magnitude"`. A folded step's extras are not
+shown: the fold bar lists its members with their values instead. Change bars
+also show their share of the total change (omitted when the total change
+formats to zero) and the running total they reach.
+`DriverWaterfall` takes `tooltip_values` even when its levels come from a
+dataframe. For values in a dataframe with one row per child, pass a mapping of
+child id to value, so row order does not matter:
+`ct.TooltipValues("Owner", dict(zip(info["metric"], info["owner"])))`. It must
+have every child of the breakout and no other id. A sequence is matched by
+position, in the breakout's order. The card lists each child's own percent
+change first, and labels the primary value "Contribution" unless `value_label`
+is set.
 
 ```python
 import coeftable as ct
