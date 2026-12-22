@@ -5,8 +5,9 @@ HTML: a decomposition's credibility is arithmetic, and keeping it separate is
 what makes it testable.
 
 The bands and the trade-off threshold here are rules of thumb, not statistical
-tests. They treat each period's noise as independent, know nothing of trends or
-seasonality, and accept as few as three observations, which is two changes.
+tests. They know nothing of seasonality and accept as few as three observations,
+which is two changes. Only `endpoint_interval` allows for changes that build on
+each other; the ribbon and the trade-off check treat each period as independent.
 """
 
 from __future__ import annotations
@@ -15,12 +16,30 @@ import math
 import statistics
 import sys
 from collections.abc import Sequence
+from itertools import pairwise
 
 from coeftable.errors import SpecError
 
 RESIDUAL_WARN = 0.005
 RESIDUAL_FAIL = 0.20
 TRADEOFF_R = -0.5
+
+# Two-sided 95% Student t quantiles for 1 to 30 degrees of freedom, then the
+# normal quantile plus a term in 1/df, within 0.2% of the exact value.
+_T_95 = (
+    *(12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228),
+    *(2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086),
+    *(2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042),
+)
+_T_95_LIMIT = 1.96
+_T_95_SLOPE = 2.372
+
+# The lag-1 autocorrelation of the changes is -0.5 for a series that only bounces
+# around a level, and 0 for one that drifts. Momentum is capped as far above 0.
+_BOUNCING = -0.5
+_MAX_MOMENTUM = 0.5
+# Changes needed before the measured autocorrelation is taken at face value.
+_TRUSTED_CHANGES = 20
 
 # Below this magnitude a positive double is subnormal and has lost most of
 # its precision; a quotient landing here is not trustworthy even though it
@@ -156,24 +175,58 @@ def _percent(log_change: float) -> float:
     return percent
 
 
+def _t_95(df: int) -> float:
+    """Two-sided 95% Student t quantile."""
+    return _T_95[df - 1] if df <= len(_T_95) else _T_95_LIMIT + _T_95_SLOPE / df
+
+
+def _endpoint_band(changes: Sequence[float]) -> float:
+    """How far a series with these log changes tends to move from first to last."""
+    count = len(changes)
+    mean = statistics.fmean(changes)
+    deviations = [change - mean for change in changes]
+    squares = math.fsum(deviation * deviation for deviation in deviations)
+    # Whether each change tends to undo the last (bouncing around a level), ignore it
+    # (drift) or repeat it (momentum). Two changes cannot tell: theirs is always -0.5.
+    autocorrelation = 0.0
+    if count > 2 and squares > 0.0:
+        autocorrelation = math.fsum(a * b for a, b in pairwise(deviations)) / squares
+    # Measured around their own mean, few changes look more like bouncing than they are;
+    # 1/count corrects that. Anything below pure bouncing is chance, so it is cut first.
+    autocorrelation = min(_MAX_MOMENTUM, max(_BOUNCING, autocorrelation) + 1.0 / count)
+    # A few changes say little about which it is, so lean towards drift.
+    autocorrelation *= min(1.0, count / _TRUSTED_CHANGES)
+    # Variance of the sum of the changes, in units of one change's: `count` for drift,
+    # about 3 for bouncing over a long window.
+    growth = count + 2.0 * (count - 1) * autocorrelation
+    # Student's t allows for a spread estimated from few changes.
+    return _t_95(count - 1) * statistics.stdev(changes) * math.sqrt(growth)
+
+
 def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
     """Percent change first-to-last with a rule-of-thumb band, as percentages.
 
-    The band is twice the standard deviation of the period-to-period log
-    changes, not 2*level_noise: the endpoint comparison carries the noise of
-    both endpoints. It is not a confidence interval. It assumes independent
-    noise around each level, so it does not widen with the number of periods
-    and understates the spread when changes build on each other.
+    The band is how far the series' usual movement could carry it over the
+    window. It starts from the spread of the period-to-period log changes and
+    widens with the number of periods only as much as those changes build on
+    each other: hardly at all for a series that bounces around a level, with
+    the square root of the window for one that drifts. With few periods it
+    leans towards drift, so it is wide. It is not a confidence interval, and it
+    makes no allowance for seasonality.
+
+    A change too large for a percentage is refused. When only the upper bound
+    is too large, it is cut off at the largest float: callers read which side
+    of 0 a bound is on, and that does not change.
     """
     values = _levels(series, name="series")
-    changes = weekly_log_changes(values)
-    band = 2.0 * statistics.stdev(changes)
+    band = _endpoint_band(weekly_log_changes(values))
     total = log_ratio(values[-1], values[0])
-    return (
-        _percent(total),
-        _percent(total - band),
-        _percent(total + band),
-    )
+    percent = _percent(total)
+    try:
+        upper = _percent(total + band)
+    except SpecError:
+        upper = sys.float_info.max
+    return (percent, _percent(total - band), upper)
 
 
 def ribbon_bounds(

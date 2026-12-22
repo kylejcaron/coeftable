@@ -1,5 +1,6 @@
 import math
 import random
+import statistics
 import sys
 
 import pytest
@@ -28,21 +29,86 @@ def test_weekly_log_changes_are_successive_log_ratios():
     assert changes == pytest.approx((math.log(1.1), math.log(1.1)))
 
 
-def test_endpoint_band_is_twice_the_change_deviation_not_twice_level_noise():
-    # The endpoint log change carries noise from BOTH endpoints, so its band is
-    # 2*stdev(d), while a single level's noise is stdev(d)/sqrt(2). Conflating
-    # them understates the band by sqrt(2) - this test is the guard.
-    series = (100.0, 104.0, 103.0, 110.0, 108.0, 116.0)
-    changes = weekly_log_changes(series)
-    import statistics
+def test_level_noise_is_the_change_deviation_over_root_two():
+    # A change spans two levels, so it is noisier than either one.
+    changes = weekly_log_changes((100.0, 104.0, 103.0, 110.0, 108.0, 116.0))
+    expected = statistics.stdev(changes) / math.sqrt(2)
+    assert level_noise((100.0, 104.0, 103.0, 110.0, 108.0, 116.0)) == pytest.approx(expected)
 
-    expected_band = 2 * statistics.stdev(changes)
-    assert level_noise(series) == pytest.approx(statistics.stdev(changes) / math.sqrt(2))
+
+@pytest.mark.parametrize(
+    ("steps", "expected"),
+    [
+        # Each expected band is t * s * sqrt(h + 2(h - 1)r), in units of one step, with t from
+        # a printed table. `r` is the lag-1 autocorrelation, at least -0.5, plus 1/h, at most
+        # 0.5, times h/20 up to 20 changes. The changes average 0, so s^2 = h/(h - 1).
+        ((1, -1), 12.706 * math.sqrt(2 * 2.1)),  # 3 periods: no autocorrelation, r = 0.5/10
+        ((1, -1, -1, 1), 3.182 * math.sqrt(4 / 3 * 4)),  # drift: r = -1/4 + 1/4
+        ((1, 1, -1, -1), 3.182 * math.sqrt(4 / 3 * 4.6)),  # momentum: r = 0.5/5
+        # The same bounce at three lengths: the longer the window, the clearer that it bounces.
+        ((1, -1) * 2, 3.182 * math.sqrt(4 / 3 * 3.7)),  # r = (-1/2 + 1/4)/5
+        ((1, -1) * 4, 2.365 * math.sqrt(8 / 7 * 5.9)),  # r = (-1/2 + 1/8) * 0.4
+        ((1, -1) * 16, 2.0395 * math.sqrt(32 / 31 * 2.9375)),  # r = -1/2 + 1/32
+    ],
+    ids=["3_periods", "drift", "momentum", "bounce_4", "bounce_8", "bounce_32"],
+)
+@pytest.mark.parametrize("scale", [0.1, -0.1], ids=["up_first", "down_first"])
+def test_endpoint_band_widens_only_as_far_as_a_series_drifts(steps, expected, scale):
+    series = [100.0]
+    for step in steps:
+        series.append(series[-1] * math.exp(scale * step))
     delta, lower, upper = endpoint_interval(series)
-    total = math.log(series[-1] / series[0])
-    assert delta == pytest.approx(100 * (math.exp(total) - 1))
-    assert lower == pytest.approx(100 * (math.exp(total - expected_band) - 1))
-    assert upper == pytest.approx(100 * (math.exp(total + expected_band) - 1))
+    assert delta == pytest.approx(0.0, abs=1e-9)
+    # t is rounded in the table and approximated above 30 degrees of freedom.
+    assert math.log1p(upper / 100) == pytest.approx(0.1 * expected, rel=2e-3)
+    assert math.log1p(lower / 100) == pytest.approx(-0.1 * expected, rel=2e-3)
+
+
+def test_constant_growth_has_no_band():
+    assert endpoint_interval((64.0, 96.0, 144.0, 216.0)) == pytest.approx((237.5, 237.5, 237.5))
+
+
+def _coloured_share(level: float, drift: float, periods: int, change: float = 0.0) -> float:
+    """Share of simulated metrics whose interval excludes no change.
+
+    `level` and `drift` are the noise around each level and in each step, `change` is the
+    real log change across the window.
+    """
+    rng = random.Random(7)  # noqa: S311  -- deterministic simulation seed
+    runs = 300
+    coloured = 0
+    for _ in range(runs):
+        walk = 0.0
+        series = []
+        for index in range(periods):
+            walk += rng.gauss(0.0, drift)
+            trend = change * index / (periods - 1)
+            series.append(math.exp(walk + rng.gauss(0.0, level) + trend))
+        _, lower, upper = endpoint_interval(series)
+        coloured += lower > 0.0 or upper < 0.0
+    return coloured / runs
+
+
+def test_noise_is_rarely_coloured_and_a_real_change_usually_is():
+    # A band that ignores the window's length colours most drift; one that always widens
+    # with it misses a real change in a metric that bounces around a level.
+    noise = {"drift": (0.0, 0.03), "bounce": (0.03, 0.0), "both": (0.021, 0.015)}
+    false = {
+        (name, periods): _coloured_share(*sizes, periods)
+        for name, sizes in noise.items()
+        for periods in (8, 26, 53)
+    }
+    assert {key: share for key, share in false.items() if share > 0.10} == {}
+    found = {periods: _coloured_share(0.03, 0.0, periods, change=0.30) for periods in (26, 53)}
+    assert {periods: share for periods, share in found.items() if share < 0.60} == {}
+
+
+def test_a_band_past_the_largest_percentage_leaves_the_change_expressible():
+    # The change itself is a finite percentage. Only its upper bound overflows, which says
+    # nothing about the direction, so the bound is cut off instead of the series refused.
+    delta, lower, upper = endpoint_interval((1.0, 1e150, 1e301))
+    assert delta == pytest.approx(1e303)
+    assert 0.0 < lower < delta < upper < math.inf
 
 
 def test_a_noisy_flat_series_produces_an_interval_spanning_zero():
@@ -179,8 +245,6 @@ def test_tradeoff_pairs_excludes_a_pair_exactly_at_the_threshold():
     e = math.e
     first = (100.0, 100.0 * e, 100.0 * e, 100.0)
     second = (100.0, 100.0 / e, 100.0, 100.0)
-    import statistics
-
     correlation = statistics.correlation(weekly_log_changes(first), weekly_log_changes(second))
     assert correlation == pytest.approx(TRADEOFF_R)
     assert tradeoff_pairs((("first", first), ("second", second))) == ()
