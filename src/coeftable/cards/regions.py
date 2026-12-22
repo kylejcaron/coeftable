@@ -19,6 +19,8 @@ from coeftable._points import (
     is_date,
     is_missing_x,
     place_x,
+    read_lines,
+    refuse_column_names,
     refuse_date_marks,
 )
 from coeftable._waterfall_svg import _emitter_layout, render_waterfall
@@ -396,6 +398,15 @@ def _svg_height(svg: str, *, name: str) -> int:
 class Trend(Region):
     """A line plot with optional axes, uncertainty ribbon and value inspection.
 
+    ``data`` may be a long dataframe with one row per point. ``x``, ``y``, ``lower`` and
+    ``upper`` then name its columns::
+
+        Trend(data=df, x="month", y="revenue", lower="lo", upper="hi")
+
+    Its rows may come in any order: they are sorted by ``x``. A missing or repeated ``x``
+    is refused, so filter to one series or aggregate first. A missing ``y`` is a gap.
+    Without ``data`` they are sequences, drawn in the order given.
+
     ``x`` holds numbers, or dates, datetimes or numpy times, which give the plot a date
     axis and date tooltips::
 
@@ -413,17 +424,24 @@ class Trend(Region):
     worked out when the card is drawn, so a copy made with `dataclasses.replace` fits
     its own values.
 
-    ``tooltip=Tooltip()`` enables passive observation metadata. Extras use
-    aligned ``TooltipValues``, never dataframe-bound fields. Activate the
-    composed card HTML explicitly with ``interactive_html``.
+    ``tooltip=Tooltip()`` enables passive observation metadata. Extras are
+    ``Tooltip(fields=...)`` naming columns of ``data``, or without a dataframe,
+    aligned ``TooltipValues``. Activate the composed card HTML explicitly with
+    ``interactive_html``.
+
+    The dataframe is read once, here: the region stores the sorted columns, the tooltip
+    without its fields and their values as ``tooltip_values``, and resets ``data`` to
+    None. To give a copy another dataframe with `dataclasses.replace`, name its columns
+    again; if the tooltip had fields, also pass ``tooltip`` again and
+    ``tooltip_values=()``.
     """
 
-    x: Sequence[float | date]
-    y: Sequence[float | None]
+    x: Sequence[float | date] | str
+    y: Sequence[float | None] | str
     x_domain: tuple[float | date, float | date] | None = None
     domain: tuple[float, float] | None = None
-    lower: Sequence[float | None] | None = None
-    upper: Sequence[float | None] | None = None
+    lower: Sequence[float | None] | str | None = None
+    upper: Sequence[float | None] | str | None = None
     ref: float | None = None
     fmt: Format = _DEFAULT_FORMAT
     axis_fmt: Format | TimeFormat | None = None
@@ -441,9 +459,16 @@ class Trend(Region):
     y_axis_fmt: Format | None = None
     tooltip: Tooltip | None = None
     tooltip_values: Sequence[TooltipValues] = ()
+    data: IntoDataFrame | None = None
 
     def __post_init__(self) -> None:
         """Canonicalize and validate all intrinsic region inputs."""
+        if self.data is None:
+            refuse_column_names(
+                name="Trend", x=self.x, y=self.y, lower=self.lower, upper=self.upper
+            )
+        else:
+            self._read_data()
         x = _canonical(self.x, name="Trend.x")
         y = _canonical(self.y, name="Trend.y")
         annotations = _canonical(self.annotations, name="Trend.annotations")
@@ -468,8 +493,8 @@ class Trend(Region):
         if not any(not is_missing(cast(float | None, value)) for value in y):
             raise SpecError("Trend must have at least one drawable point")
 
-        ribbon_lower = self.lower
-        ribbon_upper = self.upper
+        ribbon_lower = cast("Sequence[float | None] | None", self.lower)
+        ribbon_upper = cast("Sequence[float | None] | None", self.upper)
         if (ribbon_lower is None) != (ribbon_upper is None):
             raise SpecError("Trend.lower and Trend.upper must be provided together")
         if ribbon_lower is not None and ribbon_upper is not None:
@@ -507,6 +532,23 @@ class Trend(Region):
                 raise SpecError(f"Trend.annotations[{index}] must be a resolved annotation")
         self._place()
 
+    def _read_data(self) -> None:
+        """Replace the column names and tooltip fields with the dataframe's sorted values."""
+        (line,), tooltip = read_lines(
+            self.data,
+            name="Trend",
+            x=self.x,
+            y=self.y,
+            lower=self.lower,
+            upper=self.upper,
+            tooltip=self.tooltip,
+            tooltip_values=_canonical(self.tooltip_values, name="Trend.tooltip_values"),
+        )
+        for name in ("x", "y", "lower", "upper", "tooltip_values"):
+            _set(self, name, getattr(line, name))
+        _set(self, "tooltip", tooltip)
+        _set(self, "data", None)
+
     def _place(self) -> PlacedX:
         """Turn dates into positions, refusing x values and markers that cannot share an axis."""
         return place_x(
@@ -518,9 +560,12 @@ class Trend(Region):
         del chrome
         placed = self._place()
         x = placed.xs[0]
+        y = cast("Sequence[float | None]", self.y)
+        ribbon_lower = cast("Sequence[float | None] | None", self.lower)
+        ribbon_upper = cast("Sequence[float | None] | None", self.upper)
         x_domain, domain = fit_ranges(
             placed,
-            chain(self.y, self.lower or (), self.upper or ()),
+            chain(y, ribbon_lower or (), ribbon_upper or ()),
             ref=self.ref,
             domain=self.domain,
         )
@@ -565,8 +610,6 @@ class Trend(Region):
                         f"outside domain {given_domain!r}; widen the {axis}-domain."
                     )
 
-        ribbon_lower = self.lower
-        ribbon_upper = self.upper
         if self.role is not None:
             role: Role = self.role
         elif ribbon_lower is None:
@@ -576,7 +619,7 @@ class Trend(Region):
                 raise SpecError("Trend.lower and Trend.upper must be provided together")
             role = "neutral"
             for index in range(len(x) - 1, -1, -1):
-                if is_missing(x[index]) or is_missing(self.y[index]):
+                if is_missing(x[index]) or is_missing(y[index]):
                     continue
                 lower_value = (
                     None if is_missing(ribbon_lower[index]) else cast(float, ribbon_lower[index])
@@ -588,8 +631,8 @@ class Trend(Region):
                 break
 
         if ribbon_lower is None:
-            lower: Sequence[float | None] = (None,) * len(self.y)
-            upper: Sequence[float | None] = (None,) * len(self.y)
+            lower: Sequence[float | None] = (None,) * len(y)
+            upper: Sequence[float | None] = (None,) * len(y)
         else:
             if ribbon_upper is None:
                 raise SpecError("Trend.lower and Trend.upper must be provided together")
@@ -597,7 +640,7 @@ class Trend(Region):
             upper = ribbon_upper
         spark_svg = sparkline_bar(
             x,
-            self.y,
+            y,
             lower,
             upper,
             x_domain=x_domain,

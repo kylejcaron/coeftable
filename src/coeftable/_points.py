@@ -1,18 +1,30 @@
-"""Turn the x values given to a trend or sparkline into positions, and fit its ranges."""
+"""Read the points given to a trend or sparkline, place them, and fit its ranges."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from datetime import date, datetime
-from itertools import chain
-from typing import Any, Literal, NamedTuple
+from itertools import chain, pairwise
+from math import isfinite
+from typing import Any, Literal, NamedTuple, cast
+
+import narwhals as nw
 
 from coeftable._axis import _epoch_seconds
-from coeftable._ranges import _bucket_domain, _finite, x_range
+from coeftable._columns import (
+    _first_missing,
+    _is_number,
+    _numbers,
+    _period_texts,
+    _require_columns,
+    as_frame,
+)
+from coeftable._ranges import _bucket_domain, _finite, series_order, x_range
 from coeftable.annotations import ResolvedAnnotation, ResolvedRule, domain_values
 from coeftable.errors import SpecError
 from coeftable.format import is_missing
+from coeftable.tooltips import Tooltip, TooltipValues, _field_values
 
 type _Kind = Literal["number", "date", "naive", "aware"]
 
@@ -36,6 +48,46 @@ class PlacedX(NamedTuple):
     x_domain: tuple[float, float] | None
     annotations: tuple[ResolvedAnnotation, ...]
     temporal: bool
+
+
+class Line(NamedTuple):
+    """The points of one line, read from a dataframe.
+
+    Parameters
+    ----------
+    key
+        The line's series value, or None for a single line.
+    x
+        Ascending x values: floats, or dates as the dataframe gave them.
+    y
+        The y values; None is a gap.
+    lower, upper
+        The interval bounds, or None when the caller named no columns for them.
+    tooltip_values
+        The values of the tooltip's fields.
+    """
+
+    key: Any
+    x: list[Any]
+    y: list[float | None]
+    lower: list[float | None] | None
+    upper: list[float | None] | None
+    tooltip_values: tuple[TooltipValues, ...]
+
+
+class LineInputs(NamedTuple):
+    """A plot's lines with every dataframe column already read.
+
+    Parameters
+    ----------
+    lines
+        One line per series value, in the order of `series_order`.
+    tooltip
+        The caller's tooltip, without its fields.
+    """
+
+    lines: list[Line]
+    tooltip: Tooltip | None
 
 
 def _is_numpy_time(kind: type) -> bool:
@@ -256,7 +308,7 @@ def place_x(
         value is neither a number nor a date.
     """
     # Each is read more than once, so an iterator is kept as a tuple.
-    annotations = tuple(annotations)
+    annotations = tuple(annotations or ())
     x_domain = None if x_domain is None else tuple(x_domain)
     kinds: set[type] = set()
     for x in xs:
@@ -327,3 +379,194 @@ def fit_ranges(
             required=domain_values(placed.annotations, axis="y"),
         )
     return x_domain, domain
+
+
+def refuse_frame_as_traces(traces: object, *, name: str) -> None:
+    """Refuse a dataframe given where a plot takes traces.
+
+    Parameters
+    ----------
+    traces
+        The caller's traces, neither a list nor a tuple.
+    name
+        The surface to name in errors.
+
+    Raises
+    ------
+    SpecError
+        When `traces` is a dataframe.
+    """
+    frame = nw.from_native(cast(Any, traces), pass_through=True)
+    if isinstance(frame, (nw.DataFrame, nw.LazyFrame)):
+        raise SpecError(
+            f"{name}: traces is a dataframe; pass it as data=, with x, y and series naming "
+            "its columns"
+        )
+
+
+def refuse_column_names(*, name: str, x: object, y: object, lower: object, upper: object) -> None:
+    """Refuse column names where there is no dataframe to read them from.
+
+    Parameters
+    ----------
+    name
+        The surface to name in errors.
+    x, y, lower, upper
+        The caller's points.
+
+    Raises
+    ------
+    SpecError
+        When any of them is text.
+    """
+    for keyword, value in (("x", x), ("y", y), ("lower", lower), ("upper", upper)):
+        if isinstance(value, str):
+            raise SpecError(
+                f"{name}: {keyword}={value!r} names a column, so pass its dataframe as data="
+            )
+
+
+def _x_values(frame: nw.DataFrame[Any], column: str, *, name: str) -> list[Any]:
+    """Read an x column as floats, or as dates left as they are; refuse anything else."""
+    values = frame.get_column(column).to_list()
+    dated = is_date(values[0])
+    fits = is_date if dated else _is_number
+    row = next((row for row, value in enumerate(values) if not fits(value)), None)
+    if row is None and not dated:
+        values = _numbers(frame, column, name=name)
+        row = next(
+            (row for row, value in enumerate(values) if value is None or not isfinite(value)), None
+        )
+    if row is not None:
+        raise SpecError(
+            f"{name}: column {column!r} must hold only finite numbers or only dates, but row "
+            f"{row} holds {values[row]!r}; convert the column to dates"
+        )
+    return values
+
+
+def _rows_by_series(frame: nw.DataFrame[Any], series: str, *, name: str) -> dict[Any, list[int]]:
+    """Return the rows of each series value, in the order the lines are drawn."""
+    keys = frame.get_column(series).to_list()
+    try:
+        rows: dict[Any, list[int]] = {key: [] for key in series_order(keys)}
+    except TypeError as error:
+        raise SpecError(
+            f"{name}: column {series!r} must hold series values of one kind that can be "
+            "sorted; convert it to text"
+        ) from error
+    for row, key in enumerate(keys):
+        rows[key].append(row)
+    return rows
+
+
+def read_lines(
+    data: object,
+    *,
+    name: str,
+    x: object,
+    y: object,
+    lower: object,
+    upper: object,
+    tooltip: Tooltip | None,
+    tooltip_values: Sequence[Any],
+    series: object = None,
+) -> LineInputs:
+    """Read a plot's lines from a long dataframe, each sorted by x.
+
+    Parameters
+    ----------
+    data
+        The dataframe, with one row per point.
+    name
+        The surface to name in errors.
+    x, y, lower, upper
+        Column names; the bounds may be None.
+    tooltip
+        The caller's tooltip, whose fields name columns of `data`.
+    tooltip_values
+        The caller's own values, which must be empty.
+    series
+        The column that splits the rows into lines, or None for a single line.
+
+    Returns
+    -------
+    LineInputs
+        The lines to draw.
+
+    Raises
+    ------
+    SpecError
+        When `data` is not a dataframe with rows, the arguments do not name its columns,
+        or an x value is missing, repeated in one line or neither number nor date.
+    ColumnNotFoundError
+        When a named column is absent.
+    """
+    frame = as_frame(data, name=name)
+    if frame is None:
+        raise SpecError(
+            f"{name}: data must be a pandas, polars or pyarrow dataframe, "
+            f"got {type(data).__name__}"
+        )
+    named = {"x": x, "y": y, "lower": lower, "upper": upper, "series": series}
+    for keyword, column in named.items():
+        if not isinstance(column, str) and (column is not None or keyword in ("x", "y")):
+            raise SpecError(
+                f"{name}: with data, {keyword} must be a column name, got {type(column).__name__}"
+            )
+    if (lower is None) != (upper is None):
+        raise SpecError(f"{name}: lower and upper must be provided together")
+    if tooltip_values:
+        raise SpecError(
+            f"{name}: tooltip_values are matched by position, and data is sorted; "
+            "name columns in Tooltip(fields=...) instead"
+        )
+    x, y = cast(str, x), cast(str, y)
+    fields = () if tooltip is None else tooltip.fields
+    columns = [column for column in named.values() if isinstance(column, str)]
+    _require_columns(frame, (*columns, *(field.source for field in fields)), name=name)
+    for column in (x, series):
+        if isinstance(column, str):
+            row = _first_missing(frame.get_column(column))
+            if row is not None:
+                raise SpecError(f"{name}: column {column!r} is missing a value in row {row}")
+
+    xs = _x_values(frame, x, name=name)
+    positions = cast("Sequence[float]", place_x([xs], None, (), name=name).xs[0])
+    ys = _numbers(frame, y, name=name)
+    lowers = _numbers(frame, lower, name=name) if isinstance(lower, str) else None
+    uppers = _numbers(frame, upper, name=name) if isinstance(upper, str) else None
+    extras = [(field, frame.get_column(field.source).to_list()) for field in fields]
+    groups = (
+        _rows_by_series(frame, series, name=name)
+        if isinstance(series, str)
+        else {None: list(range(len(xs)))}
+    )
+    lines: list[Line] = []
+    for key, rows in groups.items():
+        rows.sort(key=positions.__getitem__)
+        for before, row in pairwise(rows):
+            if positions[before] == positions[row]:
+                advice = (
+                    "; filter to one series or aggregate first"
+                    if series is None
+                    else f" in series {key!r}; filter or aggregate to one row per x first"
+                )
+                raise SpecError(
+                    f"{name}: column {x!r} repeats {_period_texts([xs[row]])[0]}{advice}"
+                )
+        lines.append(
+            Line(
+                key,
+                [xs[row] for row in rows],
+                [ys[row] for row in rows],
+                None if lowers is None else [lowers[row] for row in rows],
+                None if uppers is None else [uppers[row] for row in rows],
+                tuple(
+                    _field_values(field, [column[row] for row in rows]) for field, column in extras
+                ),
+            )
+        )
+    return LineInputs(
+        lines, replace(tooltip, fields=()) if tooltip is not None and fields else tooltip
+    )

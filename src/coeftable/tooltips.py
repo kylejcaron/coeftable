@@ -64,8 +64,8 @@ class TooltipValues:
 class Tooltip:
     """Enable observation inspection with optional fields and value/x formatters.
 
-    Fields bind columns of the dataframe that a table or waterfall is drawn from;
-    plots given plain values accept TooltipValues instead.
+    Fields bind columns of the dataframe that a table or plot is drawn from; plots
+    given plain values accept TooltipValues instead.
     ``value_label`` names the emphasized primary value; ``x_label`` names the
     sparkline observation coordinate. Labels default to ``Value`` and ``x``.
     Configured values are disclosed to the browser, including off-scale samples.

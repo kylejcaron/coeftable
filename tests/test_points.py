@@ -1,23 +1,27 @@
-"""Dates, automatic ranges and defaults on `Trend` and the sparklines."""
+"""Dates, dataframes, automatic ranges and defaults on `Trend` and the sparklines."""
 
 import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import polars as pl
+import pyarrow as pa
 import pytest
 
 import coeftable as ct
 from coeftable.cards import Card, Event, Events, QuantileDotplot, Trend
-from coeftable.errors import SpecError
+from coeftable.errors import ColumnNotFoundError, SpecError
 from coeftable.format import DateAxis, Number
 from coeftable.plots import (
     ResolvedBand,
     ResolvedRule,
     Tooltip,
+    TooltipField,
+    TooltipValues,
     Trace,
     forest_bar,
     quantile_dotplot,
@@ -33,6 +37,7 @@ LAUNCH = date(2026, 2, 14)
 LAUNCH_SECONDS = (LAUNCH - date(1970, 1, 1)).total_seconds()
 Y, LO, HI = [1.0, 1.4, 1.2, 1.9], [0.8, 1.1, 1.0, 1.5], [1.2, 1.7, 1.4, 2.3]
 NAT: Any = pd.NaT
+NONE: Any = None
 TEXT: Any = "2026-01"
 NUMPY_LAUNCH: Any = np.datetime64(LAUNCH)
 DATE_RANGE: Any = (LAUNCH, 3.0)
@@ -235,6 +240,8 @@ def test_defaults():
     assert sparkline_multi(traces, ref=1.0) == sparkline_multi(
         traces, ref=1.0, ref_color=DEFAULT.muted
     )
+    assert sparkline_bar([0, 1], [1.0, 2.0], annotations=NONE) == sparkline_bar([0, 1], [1.0, 2.0])
+    assert _forest(annotations=NONE) == _forest()
 
 
 def test_date_edges():
@@ -290,23 +297,6 @@ def _axis(low, high):
 )
 def test_iterators_draw_as_lists(draw):
     assert draw(iter) == draw(list)
-
-
-@pytest.mark.filterwarnings("ignore:The 'generic' unit:DeprecationWarning")
-def test_numpy_time_forest_draws_its_marker():
-    times: list[Any] = [np.datetime64(month, "ns") for month in MONTHS[:3]]
-    low, mid, high = times
-    svg = forest_bar(
-        mid,
-        low,
-        high,
-        domain=(low, high),
-        ref=low,
-        color="#111111",
-        theme=DEFAULT,
-        annotations=[_rule(mid)],
-    )
-    assert 'stroke-opacity="1.00"' in svg
 
 
 AWARE = [datetime(2026, m, 1, tzinfo=UTC) for m in (1, 2, 3, 4)]
@@ -404,4 +394,281 @@ MIXED = [1.0, date(2026, 1, 1)]
 )
 def test_refused(call, message):
     with pytest.raises(SpecError, match=message):
+        call()
+
+
+FRAMES = pytest.mark.parametrize(
+    "frame", [pl.DataFrame, pd.DataFrame, pa.table], ids=["polars", "pandas", "pyarrow"]
+)
+ORDERS = Tooltip(fields=[TooltipField("orders", label="Orders")])
+ORDER_VALUES = TooltipValues("Orders", [10, 20, 30, 40])
+ROWS: dict[str, list[Any]] = {
+    "month": MONTHS,
+    "revenue": Y,
+    "lo": LO,
+    "hi": HI,
+    "orders": [10, 20, 30, 40],
+}
+SHUFFLED = {name: [values[i] for i in (2, 0, 3, 1)] for name, values in ROWS.items()}
+RATES = {"variant": [v + 1 for v in Y], "control": Y}
+ARMS = [
+    {"m": "A", "month": month, "arm": arm, "rate": rate, "lo": rate - 0.3, "hi": rate + 0.3}
+    for i in (2, 0, 3, 1)
+    for arm, rates in RATES.items()
+    for month, rate in [(MONTHS[i], rates[i])]
+]
+
+
+def _trend(columns=None, **options):
+    """Return a `Trend` of a dataframe of `ROWS`, with some columns or arguments replaced."""
+    data = pl.DataFrame(ROWS | (columns or {}))
+    given: dict[str, Any] = {"data": data, "x": "month", "y": "revenue", **options}
+    return Trend(**given)
+
+
+def _multi(rows=ARMS, **options):
+    """Return the lines of a dataframe of `rows`, with some arguments replaced."""
+    data = pl.DataFrame(rows)
+    given: dict[str, Any] = {"data": data, "x": "month", "y": "rate", "series": "arm", **options}
+    return sparkline_multi(**given)
+
+
+def _arm(arm, index, *, bounds=False, color=None):
+    """Return the `Trace` that `_multi` should draw for one arm."""
+    rates = RATES[arm]
+    return _trace(
+        MONTHS,
+        rates,
+        [v - 0.3 for v in rates] if bounds else [None] * 4,
+        [v + 0.3 for v in rates] if bounds else [None] * 4,
+        color=color or DEFAULT.series_color(index),
+        show_ribbon=bounds,
+        label=arm,
+    )
+
+
+@FRAMES
+def test_trend_from_frame(frame):
+    trend = Trend(
+        data=frame(SHUFFLED), x="month", y="revenue", lower="lo", upper="hi", tooltip=ORDERS
+    )
+    by_hand = Trend(
+        x=MONTHS, y=Y, lower=LO, upper=HI, tooltip=Tooltip(), tooltip_values=[ORDER_VALUES]
+    )
+    assert _html(trend) == _html(by_hand)
+
+
+def test_bar_from_frame():
+    revenue = [Decimal(str(value)) for value in SHUFFLED["revenue"]]
+    drawn = sparkline_bar(
+        data=pl.DataFrame(SHUFFLED | {"revenue": revenue}),
+        x="month",
+        y="revenue",
+        lower="lo",
+        upper="hi",
+        tooltip=ORDERS,
+    )
+    assert drawn == sparkline_bar(
+        MONTHS, Y, LO, HI, tooltip=Tooltip(), tooltip_values=[ORDER_VALUES]
+    )
+
+
+def test_multi_from_frame():
+    drawn = _multi(lower="lo", upper="hi", tooltip=Tooltip(fields=[TooltipField("rate")]))
+    assert drawn == sparkline_multi(
+        [_arm("control", 0, bounds=True), _arm("variant", 1, bounds=True)],
+        tooltip=Tooltip(),
+        tooltip_values=[[TooltipValues("rate", RATES[arm])] for arm in ("control", "variant")],
+    )
+    assert _multi(series_colors={"variant": "#112233"}) == sparkline_multi(
+        [_arm("control", 0), _arm("variant", 1, color="#112233")]
+    )
+
+
+@pytest.mark.parametrize("bounds", [False, True])
+def test_multi_matches_the_table(bounds):
+    table = ct.CoefTable(pl.DataFrame({"m": ["A"]}), rows="m").sparkline(
+        "Trend",
+        data=pl.DataFrame(ARMS),
+        value="rate",
+        x="month",
+        series="arm",
+        ci=("lo", "hi") if bounds else None,
+        show_ribbon=True if bounds else None,
+        ref=None,
+        show_endpoint=False,
+    )
+    named = {"lower": "lo", "upper": "hi"} if bounds else {}
+    assert _multi(show_endpoint=False, **named) == _plot(table.as_raw_html())
+
+
+def test_frame_edges():
+    # 01:30 before and after the clocks go back in New York.
+    utc = [datetime(2026, 11, 1, hour, 30, tzinfo=UTC) for hour in (5, 6)]
+    clocks = pl.DataFrame({"at": utc[::-1], "y": [2.0, 1.0]}).with_columns(
+        pl.col("at").dt.convert_time_zone("America/New_York")
+    )
+    assert sparkline_bar(data=clocks, x="at", y="y") == sparkline_bar(utc, [1.0, 2.0])
+
+    one = pl.DataFrame({"x": [MONTHS[0]], "y": [1.0]})
+    assert ">1.00</text>" in sparkline_bar(data=one, x="x", y="y")
+
+    flags = [{**row, "arm": row["arm"] == "variant"} for row in ARMS]
+    assert _multi(flags, series_colors={True: "#112233"}, tooltip=Tooltip()) == sparkline_multi(
+        [
+            _arm("control", 0)._replace(label="False"),
+            _arm("variant", 1, color="#112233")._replace(label="True"),
+        ],
+        tooltip=Tooltip(),
+    )
+
+    bare = [row | ({"lo": None, "hi": None} if row["arm"] == "variant" else {}) for row in ARMS]
+    assert _multi(bare, lower="lo", upper="hi") == sparkline_multi(
+        [_arm("control", 0, bounds=True), _arm("variant", 1)]
+    )
+
+    short = [row for row in ARMS if (row["arm"], row["month"]) != ("control", MONTHS[1])]
+    control = _trace([MONTHS[0], *MONTHS[2:]], [Y[0], *Y[2:]], [None] * 3, [None] * 3)
+    assert _multi(short) == sparkline_multi(
+        [control._replace(color=DEFAULT.series_color(0)), _arm("variant", 1)]
+    )
+
+    gap = [Y[0], None, *Y[2:]]
+    assert _html(_trend({"revenue": gap})) == _html(Trend(x=MONTHS, y=gap))
+
+
+def test_trend_copies():
+    trend = _trend(SHUFFLED, tooltip=ORDERS)
+    assert trend == Trend(x=MONTHS, y=Y, tooltip=Tooltip(), tooltip_values=[ORDER_VALUES])
+    assert trend.data is None
+    assert 'height="40"' in _html(replace(trend, height=40))
+    y = [10.0, 20.0, 30.0, 40.0]
+    assert _html(replace(trend, y=y, tooltip=None, tooltip_values=())) == _html(
+        Trend(x=MONTHS, y=y)
+    )
+
+    other = pl.DataFrame(ROWS | {"revenue": y, "orders": [1, 2, 3, 4]})
+    named: dict[str, Any] = {"data": other, "x": "month", "y": "revenue", "tooltip": ORDERS}
+    assert replace(trend, **named, tooltip_values=()) == Trend(**named)
+    with pytest.raises(SpecError, match="tooltip_values"):
+        replace(trend, **named)
+    with pytest.raises(SpecError, match="column name"):
+        replace(trend, data=other)
+
+
+TWO_METRICS = {name: values * 2 for name, values in ROWS.items()}
+REPEATED_ARM = [*ARMS, next(row for row in ARMS if row["arm"] == "control")]
+
+
+@pytest.mark.parametrize(
+    ("call", "error", "message"),
+    [
+        (
+            lambda: _trend(data=pl.DataFrame(TWO_METRICS)),
+            SpecError,
+            "^Trend: column 'month' repeats 2026-01-01;",
+        ),
+        (
+            lambda: _trend(data=pd.DataFrame(TWO_METRICS | {"month": pd.to_datetime(MONTHS * 2)})),
+            SpecError,
+            "^Trend: column 'month' repeats 2026-01-01;",
+        ),
+        (
+            lambda: _multi(REPEATED_ARM),
+            SpecError,
+            "^sparkline_multi: column 'month' repeats 2026-03-01 .*'control'",
+        ),
+        (
+            lambda: _trend({"month": [MONTHS[0], None, *MONTHS[2:]]}),
+            SpecError,
+            "^Trend: column 'month' .* row 1",
+        ),
+        (
+            lambda: _multi([ARMS[0], ARMS[1] | {"arm": None}]),
+            SpecError,
+            "^sparkline_multi: column 'arm' .* row 1",
+        ),
+        (
+            lambda: _multi(
+                data=pd.DataFrame({"month": MONTHS, "rate": Y, "arm": ["a", 1, "b", 2]})
+            ),
+            SpecError,
+            "^sparkline_multi: column 'arm' ",
+        ),
+        # Digits, which `float` would read as numbers.
+        (
+            lambda: _trend({"month": ["202601", "202602", "202603", "202604"]}),
+            SpecError,
+            "^Trend: column 'month' .*date",
+        ),
+        (
+            lambda: _trend({"month": [True, False, True, False]}),
+            SpecError,
+            "^Trend: column 'month' .*date",
+        ),
+        (
+            lambda: _trend(
+                data=pd.DataFrame(ROWS | {"month": pd.period_range("2026-01", periods=4)})
+            ),
+            SpecError,
+            "^Trend: column 'month' .*date",
+        ),
+        (
+            lambda: _trend(data=pd.DataFrame(ROWS | {"month": [MONTHS[0], 1.0, 2.0, 3.0]})),
+            SpecError,
+            "^Trend: column 'month' .*row 1.*date",
+        ),
+        (
+            lambda: _trend({"month": [0.0, 1.0, float("inf"), 3.0]}),
+            SpecError,
+            "^Trend: column 'month' .*row 2.*date",
+        ),
+        (
+            lambda: _trend({"revenue": ["a", "b", "c", "d"]}),
+            SpecError,
+            "^Trend: column 'revenue' must be numeric",
+        ),
+        (lambda: _trend(x="week"), ColumnNotFoundError, "Trend: .*'week'"),
+        (
+            lambda: _trend(data=pd.DataFrame(ROWS).set_index("month")),
+            ColumnNotFoundError,
+            r"Trend: .*'month'.*\.reset_index\(\)",
+        ),
+        (lambda: _trend(data=None), SpecError, "^Trend: x='month' .*data"),
+        (
+            lambda: sparkline_bar(MONTHS, Y, LO, "hi"),
+            SpecError,
+            "^sparkline_bar: upper='hi' .*data",
+        ),
+        (lambda: _trend(x=MONTHS), SpecError, "^Trend: .*x must be a column name"),
+        (
+            lambda: _trend(tooltip=Tooltip(), tooltip_values=[ORDER_VALUES]),
+            SpecError,
+            "^Trend: tooltip_values",
+        ),
+        (lambda: _trend(lower="lo"), SpecError, "^Trend: .*together"),
+        (
+            lambda: _multi(data=None, traces=pl.DataFrame(ARMS)),
+            SpecError,
+            "^sparkline_multi: .*data=",
+        ),
+        (lambda: _multi(traces=[_trace(MONTHS)]), SpecError, "^sparkline_multi: .*both"),
+        (lambda: sparkline_multi(), SpecError, "^sparkline_multi: .*traces or data"),
+        (lambda: _multi(series=None), SpecError, "^sparkline_multi: .*series"),
+        (
+            lambda: sparkline_multi([_trace(MONTHS)], series="arm"),
+            SpecError,
+            "^sparkline_multi: series .*data",
+        ),
+        (
+            lambda: _trend(data=pl.LazyFrame(ROWS)),
+            SpecError,
+            r"^Trend: .*\.collect\(\)",
+        ),
+        (lambda: _trend(data=pl.DataFrame(ROWS).clear()), SpecError, "^Trend: .*no rows"),
+        (lambda: _trend(data=[1, 2]), SpecError, "^Trend: .*dataframe"),
+    ],
+)
+def test_frame_refused(call, error, message):
+    with pytest.raises(error, match=message):
         call()

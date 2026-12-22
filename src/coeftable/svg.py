@@ -5,13 +5,24 @@ from __future__ import annotations
 import html
 import json
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from itertools import pairwise
 from typing import Any, Literal, NamedTuple, cast
 
-from coeftable._points import fit_ranges, place_x, refuse_date_marks, refuse_date_range
+from narwhals.typing import IntoDataFrame
+
+from coeftable._points import (
+    fit_ranges,
+    place_x,
+    read_lines,
+    refuse_column_names,
+    refuse_date_marks,
+    refuse_date_range,
+    refuse_frame_as_traces,
+)
+from coeftable._ranges import series_color
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
 from coeftable.dotplots import DotLayout, DotValues, layout_dots, prepare_dots
 from coeftable.errors import SpecError
@@ -1145,7 +1156,7 @@ def forest_bar(
     str
         A complete ``<svg>`` element.
     """
-    annotations = tuple(annotations)
+    annotations = tuple(annotations or ())
     low, high = domain
     refuse_date_marks(annotations, name="forest_bar")
     extras = _tooltip_extras(tooltip, tooltip_values, size=1)
@@ -1898,9 +1909,65 @@ def _draw_sparkline(
     return _svg(width, height, "".join(body))
 
 
-def sparkline_multi(
-    traces: Sequence[Trace],
+def _frame_traces(
+    data: IntoDataFrame,
     *,
+    x: str | None,
+    y: str | None,
+    lower: str | None,
+    upper: str | None,
+    series: str | None,
+    series_colors: Mapping[Any, str] | None,
+    theme: Theme,
+    tooltip: Tooltip | None,
+    tooltip_values: Sequence[Sequence[TooltipValues]],
+) -> tuple[list[Trace], Tooltip | None, Sequence[Sequence[TooltipValues]]]:
+    """Read `sparkline_multi`'s traces, tooltip and tooltip values from a dataframe."""
+    if series is None:
+        raise SpecError(
+            "sparkline_multi: a dataframe needs series, the column that splits its rows into lines"
+        )
+    if series_colors is not None and not isinstance(series_colors, Mapping):
+        raise SpecError(
+            "sparkline_multi: series_colors must be a mapping of series value to color"
+        )
+    lines, tooltip = read_lines(
+        data,
+        name="sparkline_multi",
+        x=x,
+        y=y,
+        lower=lower,
+        upper=upper,
+        tooltip=tooltip,
+        tooltip_values=tooltip_values,
+        series=series,
+    )
+    traces = [
+        Trace(
+            x=line.x,
+            y=line.y,
+            lower=(None,) * len(line.x) if line.lower is None else line.lower,
+            upper=(None,) * len(line.x) if line.upper is None else line.upper,
+            color=series_color(line.key, index, series_colors, theme),
+            show_ribbon=line.lower is not None,
+            label=str(line.key),
+        )
+        for index, line in enumerate(lines)
+    ]
+    extras = [] if tooltip is None else [line.tooltip_values for line in lines]
+    return traces, tooltip, extras
+
+
+def sparkline_multi(  # noqa: PLR0913
+    traces: Sequence[Trace] | None = None,
+    *,
+    data: IntoDataFrame | None = None,
+    x: str | None = None,
+    y: str | None = None,
+    lower: str | None = None,
+    upper: str | None = None,
+    series: str | None = None,
+    series_colors: Mapping[Any, str] | None = None,
     x_domain: tuple[float | date, float | date] | None = None,
     domain: tuple[float, float] | None = None,
     ref: float | None = None,
@@ -1922,9 +1989,19 @@ def sparkline_multi(
 ) -> str:
     """Render one or more overlaid series as an inline SVG line plot.
 
+    Give the series as `traces`, or name the columns of a long dataframe::
+
+        sparkline_multi(data=arms, x="month", y="rate", series="arm")
+
+    Rows of a dataframe may come in any order: each line is sorted by `x`. Lines are
+    ordered by series value and take the theme's series colours in that order, as in
+    `CoefTable.sparkline`. An `x` that repeats within a series is refused, so filter or
+    aggregate first. Traces are drawn in the order given and may repeat `x`.
+
     ``tooltip`` enables passive metadata. ``tooltip_values`` is aligned to
     input traces (empty entries are allowed), with each field matching that
     trace's observations. It does not change ``Trace`` or drawn geometry.
+    With a dataframe, use ``Tooltip(fields=...)`` to name its columns instead.
 
     Generalises `sparkline_bar` to `N` traces sharing one `x_domain` and
     `domain`. All ribbons draw first (each in its own trace colour, gated
@@ -1949,6 +2026,20 @@ def sparkline_multi(
         One `Trace` per overlaid series. Each trace's gaps, out-of-domain
         clipping and clip-cap merging are independent of every other
         trace's -- misaligned gaps break each trace's own runs only.
+        Give exactly one of `traces` and `data`.
+    data
+        A pandas, polars or pyarrow dataframe with one row per series and point.
+    x, y
+        Columns of `data`: the point positions, all numbers or all dates, and the
+        estimates. A missing position is refused; a missing estimate is a gap.
+    lower, upper
+        Columns of `data` with the interval bounds, which draw each line's ribbon.
+        Give both, or neither for no ribbons.
+    series
+        Column of `data` that splits its rows into lines. Required with `data`.
+    series_colors
+        Colours by series value, for use with `data`. A series left out keeps the
+        theme's colour for its position.
     x_domain
         Shared x-domain for every trace's `x`, as numbers, or as dates when `x`
         holds dates. `None` (the default) spans every trace's `x` and the x-axis
@@ -2010,9 +2101,44 @@ def sparkline_multi(
     SpecError
         When dates and numbers, or times with and without a time zone, are mixed;
         when `domain`, `ref` or a y-axis annotation holds a date; when a range of
-        dates is out of order; or when a trace's `x` and `y`, or the bounds of a
-        drawn ribbon, differ in length.
+        dates is out of order; when a trace's `x` and `y`, or the bounds of a
+        drawn ribbon, differ in length; when not exactly one of `traces` and `data`
+        is given; or when a row of `data` has no `x` or series value, or repeats an
+        `x` of its series.
+    ColumnNotFoundError
+        When a named column is not in `data`.
     """
+    if traces is not None and not isinstance(traces, (list, tuple)):
+        refuse_frame_as_traces(traces, name="sparkline_multi")
+    if data is not None:
+        if traces is not None:
+            raise SpecError("sparkline_multi: pass traces or data, not both")
+        traces, tooltip, tooltip_values = _frame_traces(
+            data,
+            x=x,
+            y=y,
+            lower=lower,
+            upper=upper,
+            series=series,
+            series_colors=series_colors,
+            theme=theme,
+            tooltip=tooltip,
+            tooltip_values=tooltip_values,
+        )
+    else:
+        columns = {
+            "x": x,
+            "y": y,
+            "lower": lower,
+            "upper": upper,
+            "series": series,
+            "series_colors": series_colors,
+        }
+        used = [keyword for keyword, given in columns.items() if given is not None]
+        if used:
+            raise SpecError(f"sparkline_multi: {', '.join(used)} can be used only with data")
+        if traces is None:
+            raise SpecError("sparkline_multi: pass traces or data")
     return _draw_sparkline(
         traces,
         name="sparkline_multi",
@@ -2038,11 +2164,12 @@ def sparkline_multi(
 
 
 def sparkline_bar(
-    x: Sequence[float | date | None],
-    y: Sequence[float | None],
-    lower: Sequence[float | None] | None = None,
-    upper: Sequence[float | None] | None = None,
+    x: Sequence[float | date | None] | str,
+    y: Sequence[float | None] | str,
+    lower: Sequence[float | None] | str | None = None,
+    upper: Sequence[float | None] | str | None = None,
     *,
+    data: IntoDataFrame | None = None,
     x_domain: tuple[float | date, float | date] | None = None,
     domain: tuple[float, float] | None = None,
     ref: float | None = None,
@@ -2064,8 +2191,17 @@ def sparkline_bar(
 ) -> str:
     """Render one series as an inline SVG line plot with an uncertainty ribbon.
 
+    Give the points as sequences, or name the columns of a long dataframe::
+
+        sparkline_bar(data=df, x="month", y="revenue", lower="lo", upper="hi")
+
+    Rows of a dataframe may come in any order: they are sorted by `x`. An `x` that
+    repeats is refused, so filter to one series or aggregate first. Sequences are
+    drawn in the order given and may repeat `x`.
+
     ``tooltip`` enables passive metadata for horizontal inspection;
-    ``tooltip_values`` fields must match the point arrays. Compose and activate
+    ``tooltip_values`` fields must match the point arrays. With a dataframe, use
+    ``Tooltip(fields=...)`` to name its columns instead. Compose and activate
     with ``interactive_html``; this emitter never adds executable scripts.
 
     A gap (`None`/NaN) in `x` or `y` breaks both the ribbon and the series
@@ -2114,10 +2250,13 @@ def sparkline_bar(
     ----------
     x, y
         Parallel point positions and estimates, equal length. `x` holds numbers,
-        or dates and datetimes.
+        or dates and datetimes. With `data`, the names of the columns that hold
+        them; a missing position is then refused.
     lower, upper
-        Parallel interval bounds, equal length to `x`/`y`. Give both, or neither
-        for no ribbon.
+        Parallel interval bounds, equal length to `x`/`y`, or column names with
+        `data`. Give both, or neither for no ribbon.
+    data
+        A pandas, polars or pyarrow dataframe with one row per point.
     x_domain
         The x-domain, as numbers, or as dates when `x` holds dates. `None` (the
         default) spans `x` and the x-axis annotations with ``affect_domain=True``.
@@ -2172,8 +2311,26 @@ def sparkline_bar(
         When only one of `lower` and `upper` is given; when dates and
         numbers, or times with and without a time zone, are mixed; when `domain`,
         `ref` or a y-axis annotation holds a date; when a range of dates is out of
-        order; or when `x`, `y`, `lower` and `upper` differ in length.
+        order; when `x`, `y`, `lower` and `upper` differ in length; when columns are
+        named without `data`, or sequences given with it; or when a row of `data`
+        has no `x` or repeats one.
+    ColumnNotFoundError
+        When a named column is not in `data`.
     """
+    if data is None:
+        refuse_column_names(name="sparkline_bar", x=x, y=y, lower=lower, upper=upper)
+    else:
+        (line,), tooltip = read_lines(
+            data,
+            name="sparkline_bar",
+            x=x,
+            y=y,
+            lower=lower,
+            upper=upper,
+            tooltip=tooltip,
+            tooltip_values=tooltip_values,
+        )
+        x, y, lower, upper, tooltip_values = line[1:]
     if (lower is None) != (upper is None):
         raise SpecError("sparkline_bar: lower and upper must be provided together")
     if lower is None or upper is None:
@@ -2181,8 +2338,10 @@ def sparkline_bar(
         lower = upper = (None,) * len(y)
     if color is None:
         color = theme.neutral
+    # Column names were refused or read above, so none of these is text.
+    points = cast("tuple[Any, Any, Any, Any]", (x, y, lower, upper))
     return _draw_sparkline(
-        [Trace(x=x, y=y, lower=lower, upper=upper, color=color, show_ribbon=True, label="")],
+        [Trace(*points, color=color, show_ribbon=True, label="")],
         name="sparkline_bar",
         x_domain=x_domain,
         domain=domain,
