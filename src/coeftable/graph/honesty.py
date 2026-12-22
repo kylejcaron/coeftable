@@ -3,6 +3,10 @@
 Pure functions over level series. Nothing here knows about cards, graphs, or
 HTML: a decomposition's credibility is arithmetic, and keeping it separate is
 what makes it testable.
+
+The bands and the trade-off threshold here are rules of thumb, not statistical
+tests. They treat each period's noise as independent, know nothing of trends or
+seasonality, and accept as few as three observations, which is two changes.
 """
 
 from __future__ import annotations
@@ -153,10 +157,13 @@ def _percent(log_change: float) -> float:
 
 
 def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
-    """Percent change first-to-last with its +/-2 sigma band, as percentages.
+    """Percent change first-to-last with a rule-of-thumb band, as percentages.
 
-    The band is 2*stdev(changes), not 2*level_noise: the endpoint comparison
-    carries the noise of both endpoints.
+    The band is twice the standard deviation of the period-to-period log
+    changes, not 2*level_noise: the endpoint comparison carries the noise of
+    both endpoints. It is not a confidence interval. It assumes independent
+    noise around each level, so it does not widen with the number of periods
+    and understates the spread when changes build on each other.
     """
     values = _levels(series, name="series")
     changes = weekly_log_changes(values)
@@ -172,7 +179,7 @@ def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
 def ribbon_bounds(
     series: Sequence[float],
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Multiplicative +/-2 sigma bounds around each observed level."""
+    """Rule-of-thumb bounds around each level: two `level_noise` either way, multiplied."""
     values = _levels(series, name="series")
     sigma = level_noise(values)
     purpose = "a +/-2 sigma ribbon"

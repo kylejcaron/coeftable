@@ -276,7 +276,7 @@ def _prepare_x(
     `x` must be strictly increasing -- duplicate or descending coordinates
     would silently disconnect the right-hand endpoint label from the last
     observation, so both are rejected outright rather than tolerated.
-    `x` must also be evenly spaced: every credibility statistic downstream
+    `x` must also be evenly spaced: every noise estimate downstream
     (`honesty.weekly_log_changes`, `level_noise`, `ribbon_bounds`, the
     trade-off and role checks built on them) treats each adjacent pair of
     observations as one equal period of a per-period multiplicative noise
@@ -498,11 +498,11 @@ def _resolve_rep(node_id: str, rep: dict[str, str]) -> str:
 def _has_multiplicative_noise(values: Sequence[float]) -> bool:
     """Whether a log-scale noise model is defined for this series.
 
-    The credibility statistics work in log space, so they need every level to
+    The noise estimates work in log space, so they need every level to
     be finite and strictly positive. A series that touches zero or goes
     negative is not malformed -- a churn term subtracts from its parent, and a
     net figure can legitimately cross zero -- it simply has no logarithm, so no
-    interval and no ribbon can be derived for it.
+    band and no ribbon can be derived for it.
     """
     return all(math.isfinite(value) and value > 0.0 for value in values)
 
@@ -514,7 +514,7 @@ def _compute_node_roles(
     for node_id in node_order:
         values = node_series[node_id]
         if not _has_multiplicative_noise(values):
-            # No log-scale interval exists, so no direction can be claimed.
+            # No log-scale band exists, so no direction can be claimed.
             # This is the same treatment an injected residual already gets:
             # the card renders, stated as inconclusive rather than refused.
             node_role[node_id] = "inconclusive"
@@ -1235,9 +1235,9 @@ def DriverTree(
     With a mapping, ``x`` must be strictly increasing and evenly spaced (no duplicate,
     descending, or irregular coordinates): a caller-supplied caption's
     ``{periods}`` placeholder, if used, describes the realized change over
-    ``x[-1] - x[0]`` periods, and every credibility statistic downstream
+    ``x[-1] - x[0]`` periods, and every noise estimate downstream
     treats each adjacent pair as one equal noise-model period, so unevenly
-    spaced ``x`` would silently mis-scale those statistics rather than
+    spaced ``x`` would silently mis-scale those estimates rather than
     generalizing them, and is rejected instead.
 
     With a dataframe the periods are numbered 0, 1, ... in order, and an
@@ -1287,9 +1287,14 @@ def DriverTree(
     an injected ``"Unattributed"`` residual card, multiplicative shortfalls
     are reported on a badge instead (a ratio gap has no subtraction fix), and
     anything above ``RESIDUAL_FAIL`` refuses to build. Every edge label's
-    role comes from the *child's own* noise-aware interval, never from the
-    raw contribution sign, so a confident-looking number backed by noisy
-    data still renders muted with a ``" · ns"`` marker.
+    role comes from the *child's own* change, never from the raw contribution
+    sign. The change is compared with a band of twice the standard deviation
+    of the child's period-to-period log changes. When the band includes no
+    change, or no band can be calculated, the label is muted with a
+    ``" · ns"`` marker. That means the change does not stand out from the
+    child's usual movement, not that nothing changed. The band is a rule of
+    thumb, not a statistical test: it allows for no trend or seasonality and
+    can rest on as few as two changes.
     """
     _validate_scalars(
         titles,

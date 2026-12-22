@@ -969,7 +969,10 @@ and `tooltip` work as for `waterfall`.
 
 **Same numbers as the tree.** Without `intervals` or `samples`, the step
 values, their colours and the `×` gap badge equal `DriverTree`'s wire
-contributions, node colours and badge for the same breakout. (With only two
+contributions, node colours and badge for the same breakout. The colours follow
+a rule of thumb, not a statistical test; [Driver-tree
+reports](#driver-tree-reports-experimental) says what they do and do not mean.
+(With only two
 observations, which `DriverTree` does not accept, a step is coloured by its
 child's own change.) One difference: the tree adds an "Unattributed" card to a
 `+` breakout only when the children miss the parent by more than 0.5% of its
@@ -1497,22 +1500,46 @@ arithmetic for the gap.
 
 A child may subtract from its parent. Growth accounting —
 `DAU = retained + new + resurrected − churned`, where churn is negative —
-decomposes correctly. The credibility statistics work in log space and so
-need positive levels; a signed child simply gets no uncertainty ribbon and
-claims no direction, exactly as an injected residual does, rather than
-refusing the whole tree.
+decomposes correctly. The bands described below work in log space and so
+need positive levels; a child that reaches zero or below simply gets no ribbon
+on its sparkline and claims no direction, exactly as an injected residual does,
+rather than refusing the whole tree.
 
 Each decomposition is checked against its own arithmetic: a parent that
 should equal the sum or product of its children but falls short gets an
 injected `"Unattributed"` residual card (additive shortfalls) or a reported
 gap badge (multiplicative shortfalls, which have no subtraction fix), and a
 decomposition explaining under 80% of its parent refuses to build rather than
-render a misleading tree. Every wire's label role comes from its own child's
-noise-aware confidence interval, so a wobbly delta renders muted with a
-`· ns` marker instead of a confident color. Anti-correlated siblings (movers
-that trade off against each other week to week) surface a callout hosted on
-one of the participating children, so it stays visible only alongside that
-alternative rather than the parent, which stays visible under every switch.
+render a misleading tree.
+
+Each wire's label is coloured by comparing its own child's change across the
+window with how much that child usually moves from one period to the next. The
+band around the change is twice the standard deviation of the period-to-period
+log changes. If the band includes no change, the label is muted and ends in
+`· ns`; otherwise it is coloured according to `direction`. With
+`direction="neutral"` a label that has a band always gets the neutral colour.
+
+This band is a rule of thumb, not a confidence interval or a statistical test.
+It treats each period's wobble as independent of the next, makes no allowance
+for trends or seasonality, and can rest on as few as two changes. It also does
+not widen as the window gets longer, so a metric that drifts, with each change
+building on the last, is coloured too readily over a long window. So:
+
+- **A muted label** means the change does not stand out from the child's usual
+  movement, or that no band could be calculated. It does not mean that nothing
+  changed or that the child did not matter.
+- **A coloured label** means the change does stand out. It does not mean that
+  the change is proven to be real, or say what caused it.
+
+The ribbon on each sparkline comes from the same period-to-period changes and
+is the same kind of rough guide.
+
+Siblings that are not muted get a trade-off callout when they move against each
+other from period to period: the correlation between their changes is below
+−0.5. That is also a rule of thumb. The callout sits on one of the participating children, so it
+stays visible only alongside that alternative rather than the parent, which
+stays visible under every switch.
+
 The root card renders no text of its own; pass `caption=` to add one. It
 wraps to fit the card using an estimated character width, growing across
 as many lines as that estimate needs. Runs of whitespace collapse to a
