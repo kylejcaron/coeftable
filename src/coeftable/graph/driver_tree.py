@@ -89,14 +89,10 @@ from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
 
 _DIRECTIONS: tuple[Direction, ...] = ("higher_is_better", "lower_is_better", "neutral")
 
-# The format of a level when `level_fmt` gives none for its node. `level_fmt`
-# formats a card's latest level in both places it appears, the large number and
-# the sparkline's end label, so the two always agree. `fmt` formats contributions
-# and never a level: it is commonly a percentage of the parent's change, while a
-# level is dollars, users, or a ratio.
-_LEVEL_FORMAT = Number(decimals=1)
-
 _CARD_WIDTH = 300
+
+# The most decimals a level gets when its format is chosen from the data.
+_MAX_LEVEL_DECIMALS = 8
 
 # The least room for a sparkline's end label, in pixels: `Trend`'s own default.
 _END_LABEL_WIDTH = 44
@@ -152,15 +148,30 @@ def _check_level_fmt(level_fmt: object, *, name: str) -> None:
         for node_id, node_fmt in level_fmt.items():
             if not callable(node_fmt):
                 raise SpecError(f"{name}[{node_id!r}] must be callable")
-    elif not callable(level_fmt):
-        raise SpecError(f"{name} must be callable or a mapping of node id to callable")
+    elif level_fmt is not None and not callable(level_fmt):
+        raise SpecError(f"{name} must be callable, a mapping of node id to callable, or None")
 
 
-def _level_format(level_fmt: Format | Mapping[str, Format], node_id: str) -> Format:
-    """Return the format of `node_id`'s levels, the default when a mapping leaves it out."""
+def _level_format(
+    level_fmt: Format | Mapping[str, Format] | None, node_id: str, values: Sequence[float]
+) -> Format:
+    """Return the format of `node_id`'s levels, chosen from `values` when none is given.
+
+    The default is a plain number, since a small level may be a rate or a dollar
+    amount. It has one decimal, or enough for three significant digits of the
+    largest level when that is below 1, so a rate of 0.031 does not read 0.0. The
+    whole series decides, so all of a node's levels share one precision.
+    """
     if isinstance(level_fmt, Mapping):
-        return cast(Mapping[str, Format], level_fmt).get(node_id, _LEVEL_FORMAT)
-    return level_fmt
+        level_fmt = cast(Mapping[str, Format], level_fmt).get(node_id)
+    if level_fmt is not None:
+        return level_fmt
+    largest = max(abs(value) for value in values)
+    if largest == 0.0 or largest >= 1.0:
+        return Number(decimals=1)
+    # The exponent once rounded to three digits: 0.09996 is 1.00e-01, so 0.100.
+    exponent = int(f"{largest:.2e}".partition("e")[2])
+    return Number(decimals=min(2 - exponent, _MAX_LEVEL_DECIMALS))
 
 
 def _end_label_width(labels: Iterable[str], chrome: CardChrome) -> int:
@@ -1173,7 +1184,7 @@ def DriverTree(
     theme: Theme = DEFAULT,
     chrome: CardChrome = DEFAULT_CHROME,
     dom_prefix: str = "g0",
-    level_fmt: Format | Mapping[str, Format] = _LEVEL_FORMAT,
+    level_fmt: Format | Mapping[str, Format] | None = None,
     caption: str | None = None,
     strip_title: str | None = None,
     period_label: Callable[[Any], str] = default_period_label,
@@ -1212,11 +1223,14 @@ def DriverTree(
             "conversion": Percent(decimals=1, signed=False, scale=100.0),
         }
 
-    A node left out of the mapping uses the default, a plain number with one
-    decimal; an id that is not in ``breakouts`` is refused. An injected
-    ``"Unattributed"`` card uses its parent's format. When a level is too long
-    for the space beside its sparkline, every sparkline narrows to make room,
-    to no less than half of the card.
+    With no ``level_fmt``, or for a node left out of the mapping, the format is
+    a plain number chosen from the node's own levels: one decimal, or three
+    significant digits (at most 8 decimals) when every level is below 1 in size,
+    so 0.031 reads ``0.0310``. Zeros keep one decimal. An id that is not in
+    ``breakouts`` is refused. An injected ``"Unattributed"`` card uses its
+    parent's format. When a level is too long for the space beside its
+    sparkline, every sparkline narrows to make room, to no less than half of
+    the card.
 
     With a mapping, ``x`` must be strictly increasing and evenly spaced (no duplicate,
     descending, or irregular coordinates): a caller-supplied caption's
@@ -1358,10 +1372,15 @@ def DriverTree(
     # dropping its card marker and caption, which reads as missing data.
     events = _validated_events(events, known=set(topology.node_order))
 
-    level_fmts = {node_id: _level_format(level_fmt, node_id) for node_id in topology.node_order}
+    # One format per node for both the large number and the sparkline's end label,
+    # so the two always agree. `fmt` formats contributions and never a level.
+    level_fmts = {
+        node_id: _level_format(level_fmt, node_id, node_series[node_id])
+        for node_id in topology.node_order
+    }
     # An injected residual is in its parent's units.
     for resid in residual_by_id.values():
-        level_fmts[resid.id] = _level_format(level_fmt, resid.parent)
+        level_fmts[resid.id] = level_fmts[resid.parent]
     end_label_width = _end_label_width(
         (
             _formatted(node_fmt, node_series[node_id][-1], name="DriverTree.level_fmt")

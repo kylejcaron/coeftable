@@ -29,7 +29,6 @@ from coeftable.format import Format, Percent, _formatted
 from coeftable.graph.breakout import Breakout, Op
 from coeftable.graph.driver_tree import (
     _DIRECTIONS,
-    _LEVEL_FORMAT,
     _breakout_contributions,
     _build_breakout_map,
     _build_topology,
@@ -83,7 +82,7 @@ class _Bridge:
     own_changes
         Each child's own percent change, or None where its start is not positive.
     parent_levels
-        The parent's first and last level.
+        The parent's level in every period.
     parent_role
         The role of the parent's own change.
     periods
@@ -96,7 +95,7 @@ class _Bridge:
     op: Op
     gap_badge: str | None
     own_changes: tuple[str | None, ...]
-    parent_levels: tuple[float, float]
+    parent_levels: tuple[float, ...]
     parent_role: Role
     periods: tuple[str, str]
 
@@ -284,7 +283,6 @@ def _bridge(
     )
     if op == "x":
         _check_multiplicative_parent(parent_series)
-    first, last = parent_series[0], parent_series[-1]
     # `_checked_gap` has refused a zero parent level, so the observed start divides safely.
     draws = (
         {node: ((values[0],), (values[-1],)) for node, values in node_series.items()}
@@ -322,13 +320,13 @@ def _bridge(
     return _Bridge(
         entries=tuple(entries),
         observed_total=observed_total,
-        start=Level(periods[0], first, periods[1]) if units == "level" else None,
+        start=Level(periods[0], parent_series[0], periods[1]) if units == "level" else None,
         op=op,
         gap_badge=gap_badge,
         own_changes=tuple(
             _own_change_subtitle(values, _CHANGE_FORMAT) for values in children_series
         ),
-        parent_levels=(first, last),
+        parent_levels=parent_series,
         parent_role=roles[parent],
         periods=periods,
     )
@@ -437,7 +435,7 @@ def DriverWaterfall(  # noqa: PLR0913
     draw: str | tuple[str, ...] | None = None,
     ci: float = 0.90,
     ci_label: str | None = None,
-    level_fmt: Format | Mapping[str, Format] = _LEVEL_FORMAT,
+    level_fmt: Format | Mapping[str, Format] | None = None,
     total_label: str = "Total change",
     direction: Direction = "higher_is_better",
     period_label: Callable[[Any], str] = default_period_label,
@@ -531,9 +529,11 @@ def DriverWaterfall(  # noqa: PLR0913
         e.g. ``("chain", "draw")``. Required with one.
     level_fmt
         Formats the parent's two levels in the subtitle: one format, or `DriverTree`'s
-        mapping of node id to format, of which only the parent's is used. A parent left
-        out of it gets a plain number with one decimal. Ids outside this breakout are
-        ignored, so a mapping made for a whole tree can be passed unchanged.
+        mapping of node id to format, of which only the parent's is used. Ids outside this
+        breakout are ignored, so a mapping made for a whole tree can be passed unchanged.
+        With None, or a parent left out of the mapping, it is chosen from the parent's
+        levels as in `DriverTree`: one decimal, or three significant digits when every
+        level is below 1 in size.
     direction
         Which sign of change is favorable.
     period_label
@@ -645,7 +645,7 @@ def DriverWaterfall(  # noqa: PLR0913
         tooltip_values=extras,
     )
 
-    first, last = bridge.parent_levels
+    first, last = bridge.parent_levels[0], bridge.parent_levels[-1]
     content: list[Region | Adornment] = []
     # As `DriverTree` omits a card's own change: a percent change from a non-positive
     # level misleads.
@@ -656,7 +656,7 @@ def DriverWaterfall(  # noqa: PLR0913
     if bridge.gap_badge is not None:
         content.append(Badge(bridge.gap_badge, role="unfavorable"))
     content.append(InlineSvg(svg, width=plot_width, height=_svg_height(svg, name="Waterfall")))
-    parent_fmt = _level_format(level_fmt, parent)
+    parent_fmt = _level_format(level_fmt, parent, bridge.parent_levels)
     levels = " \u2192 ".join(
         _formatted(parent_fmt, value, name="DriverWaterfall.level_fmt") for value in (first, last)
     )

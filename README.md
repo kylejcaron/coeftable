@@ -1334,9 +1334,10 @@ html = report.as_raw_html()
 
 `level_fmt` formats each card's latest level, in the large number and at the
 end of the sparkline. Pass one format for every card, or a mapping of node id
-to format as above; a node you leave out, like `us`, gets a plain number with
-one decimal. `DriverWaterfall` takes the same mapping and uses its parent's
-format.
+to format as above. Without one, a node like `us` gets a plain number with one
+decimal, or with three significant digits when all its levels are below 1, so
+0.031 reads `0.0310`. `DriverWaterfall` takes the same mapping and uses its
+parent's format.
 
 Every node id in `series` and `titles` is derived from `breakouts`: each key
 is a parent, and each `Breakout` names one decomposition of it (an `op="x"`

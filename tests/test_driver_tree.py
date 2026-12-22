@@ -1440,6 +1440,52 @@ def test_level_fmt_formats_the_large_number_and_the_end_label(level_fmt, expecte
         assert (metric.fmt(metric.value), trend.fmt(metric.value)) == (text, text)
 
 
+_RATE = (0.030, 0.0303, 0.031)
+
+
+@pytest.mark.parametrize(
+    ("levels", "level_fmt", "text"),
+    [
+        (_RATE, None, "0.0310"),
+        ((0.30, 0.305, 0.31), None, "0.310"),
+        # The largest level decides, wherever it falls: 0.9 needs three decimals, 1.2 one.
+        ((0.9, 0.5, 0.031), None, "0.031"),
+        ((1.2, 1.0, 0.8), None, "0.8"),
+        ((0.0, 0.0, 0.0), None, "0.0"),
+        ((4e-10, 4.1e-10, 4.2e-10), None, "0.00000000"),
+        (_RATE, Number(decimals=1), "0.0"),
+        (_RATE, {"p": Number(decimals=0)}, "0.0310"),
+    ],
+    ids=["0.031", "0.31", "falling", "crosses_1", "zeros", "capped", "explicit", "left_out"],
+)
+def test_a_small_level_gets_enough_decimals_by_default(levels, level_fmt, text):
+    parent = (1000.0, 1040.0, 1081.0)
+    rest = tuple(p - a for p, a in zip(parent, levels, strict=True))
+    report = DriverTree(
+        {"p": parent, "a": levels, "b": rest},
+        {"p": "P", "a": "A", "b": "B"},
+        {"p": (Breakout(key="k", label="k", op="+", children=("a", "b")),)},
+        _FMT,
+        (0.0, 1.0, 2.0),
+        level_fmt=level_fmt,
+    )
+    metric, trend = _metric_for(report, "a"), _trend_for(report, "a")
+    assert (metric.fmt(metric.value), trend.fmt(metric.value)) == (text, text)
+
+
+def test_a_residual_takes_the_default_its_parent_gets():
+    # The child covers 92%, leaving 0.00248: 0.00248 by its own size, 0.0025 by its parent's.
+    report = DriverTree(
+        {"p": _RATE, "a": tuple(0.92 * level for level in _RATE)},
+        {"p": "P", "a": "A"},
+        {"p": (Breakout(key="k", label="k", op="+", children=("a",)),)},
+        _FMT,
+        (0.0, 1.0, 2.0),
+    )
+    metric = _metric_for(report, "resid_p_k")
+    assert metric.fmt(metric.value) == "0.0025"
+
+
 @pytest.mark.parametrize(
     ("level_fmt", "width", "label"),
     [

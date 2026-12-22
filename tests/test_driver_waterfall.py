@@ -418,6 +418,11 @@ def test_level_fmt_mapping_uses_the_parents_format():
     assert _card(case, level_fmt=level_fmt).subtitle == "100.0 \u2192 110.0 \u00b7 W1 \u2192 W2"
 
 
+def test_a_small_parent_gets_enough_decimals_by_default():
+    case = _two_point((0.030, 0.031), [(0.010, 0.011), (0.020, 0.020)], "+")
+    assert _card(case).subtitle == "0.0300 \u2192 0.0310 \u00b7 W1 \u2192 W2"
+
+
 def _constant_draws(case: _Case, count: int = 50) -> dict[str, tuple[list[float], list[float]]]:
     """Every node's observed first and last level, repeated as `count` joint draws."""
     series, _, parent, breakout, _ = case
