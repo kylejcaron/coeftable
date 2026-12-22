@@ -205,18 +205,18 @@ def format_tooltip_values(
     return tuple(result)
 
 
+def _date_text(value: float) -> str:
+    """Format seconds since 1970 as a UTC date and time."""
+    return datetime.fromtimestamp(value, tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _resolved_tooltip(
     tooltip: Tooltip | None, fmt: Format, *, temporal: bool = False
 ) -> Tooltip | None:
     """Strip resolved source fields and choose independent observation formatters."""
     if tooltip is None:
         return None
-    x_fmt = tooltip.x_fmt
-    if x_fmt is None and temporal:
-
-        def x_fmt(value: float) -> str:
-            return datetime.fromtimestamp(value, tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
-
+    x_fmt = _date_text if tooltip.x_fmt is None and temporal else tooltip.x_fmt
     return Tooltip(
         fmt=fmt if tooltip.fmt is None else tooltip.fmt,
         x_fmt=x_fmt,

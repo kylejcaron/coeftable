@@ -6,7 +6,7 @@ import datetime as dt
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import narwhals as nw
 
@@ -95,9 +95,14 @@ type Annotation = Rule | Band
 
 @dataclass(frozen=True)
 class ResolvedRule:
-    """A fully resolved line annotation."""
+    """A fully resolved line annotation.
 
-    at: float
+    ``at`` may be a date or datetime when ``axis="x"`` and the plot is a `Trend`, a
+    `sparkline_bar` or a `sparkline_multi` whose x values are dates. Every other axis
+    takes a number. ``affect_domain=True`` widens a range the plot works out itself.
+    """
+
+    at: float | dt.date
     axis: Axis
     layer: Layer
     affect_domain: bool
@@ -109,10 +114,16 @@ class ResolvedRule:
 
 @dataclass(frozen=True)
 class ResolvedBand:
-    """A fully resolved interval annotation."""
+    """A fully resolved interval annotation.
 
-    start: float
-    end: float
+    ``start`` and ``end`` may be dates or datetimes when ``axis="x"`` and the plot is a
+    `Trend`, a `sparkline_bar` or a `sparkline_multi` whose x values are dates. Every
+    other axis takes numbers. ``affect_domain=True`` widens a range the plot works out
+    itself.
+    """
+
+    start: float | dt.date
+    end: float | dt.date
     axis: Axis
     layer: Layer
     affect_domain: bool
@@ -254,13 +265,16 @@ def prepare_annotations(
 
 
 def domain_values(marks: Sequence[ResolvedAnnotation], *, axis: Axis) -> list[float]:
-    """Return domain-affecting positions for one axis, preserving mark order."""
+    """Return domain-affecting positions for one axis, preserving mark order.
+
+    Dates must have been turned into numbers already.
+    """
     values: list[float] = []
     for mark in marks:
         if mark.axis != axis or not mark.affect_domain:
             continue
         if isinstance(mark, ResolvedRule):
-            values.append(mark.at)
+            values.append(cast(float, mark.at))
         else:
-            values.extend((mark.start, mark.end))
+            values.extend((cast(float, mark.start), cast(float, mark.end)))
     return values

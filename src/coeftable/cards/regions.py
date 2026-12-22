@@ -6,13 +6,17 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
+from itertools import chain
 from typing import Literal, Protocol, cast, runtime_checkable
 
 from narwhals.typing import IntoDataFrame
 
 from coeftable._long_frame import step_inputs
+from coeftable._points import PlacedX, fit_ranges, is_date, place_x, refuse_date_marks
 from coeftable._waterfall_svg import _emitter_layout, render_waterfall
 from coeftable.annotations import (
+    Axis,
     Dash,
     ResolvedAnnotation,
     ResolvedBand,
@@ -209,20 +213,23 @@ class Event:
     The containing :class:`Events` region selects the mutually exclusive
     presentation with ``captions``.  An optional ``at`` position also
     produces a plot rule, independently of whether the event is a chip or
-    caption.
+    caption. Give ``at`` as a date or datetime on a plot whose x values are
+    dates. The rule never widens the plot's range: an event outside it is not
+    drawn.
     """
 
     label: str
     color: str
     dash: Dash = "dotted"
-    at: float | None = None
+    at: float | date | None = None
 
     def __post_init__(self) -> None:
         """Validate fields."""
         _require_nonempty_str(self.label, name="Event.label")
         _require_str(self.color, name="Event.color")
         _require_member(self.dash, _DASHES, name="Event.dash")
-        _require_finite_number(self.at, name="Event.at", optional=True)
+        if not is_date(self.at):
+            _require_finite_number(self.at, name="Event.at", optional=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,10 +338,25 @@ def _canonical_domain(value: object, *, name: str) -> tuple[float, float]:
     return (low_number, high_number)
 
 
-def _validate_series(values: Sequence[object], *, name: str, allow_missing: bool) -> None:
+def _canonical_x_domain(value: object, *, name: str) -> tuple[float | date, float | date]:
+    """Snapshot an x range that may hold dates, whose order `place_x` checks."""
+    values = _canonical(value, name=name)
+    if len(values) != 2 or not any(map(is_date, values)):
+        return _canonical_domain(values, name=name)
+    for index, item in enumerate(values):
+        if not is_date(item):
+            _require_finite_number(item, name=f"{name}[{index}]")
+    return cast("tuple[float | date, float | date]", values)
+
+
+def _validate_series(
+    values: Sequence[object], *, name: str, allow_missing: bool, allow_dates: bool = False
+) -> None:
     for index, value in enumerate(values):
         item_name = f"{name}[{index}]"
         if allow_missing and value is None:
+            continue
+        if allow_dates and is_date(value):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             kind = "a finite number or missing" if allow_missing else "a finite number"
@@ -357,15 +379,32 @@ def _svg_height(svg: str, *, name: str) -> int:
 class Trend(Region):
     """A line plot with optional axes, uncertainty ribbon and value inspection.
 
+    ``x`` holds numbers, or dates and datetimes, which give the plot a date axis and
+    date tooltips::
+
+        Trend(x=[date(2026, 1, 1), date(2026, 2, 1)], y=[1.0, 1.2])
+
+    With dates, ``x_domain`` and x-axis ``annotations`` must hold dates too. Times with
+    a time zone are placed and labelled in UTC and cannot be mixed with times without
+    one; a plain ``date`` means midnight on the plot's axis and fits beside either.
+    ``temporal=True`` says that numbers in ``x`` are seconds since 1970; dates may then
+    stand beside them.
+
+    An omitted ``x_domain`` spans ``x``. An omitted ``domain`` spans ``y``, ``lower``,
+    ``upper`` and ``ref``, plus 8% padding. Both also span annotations with
+    ``affect_domain=True``. The rules of ``Events`` never widen a range. Ranges are
+    worked out when the card is drawn, so a copy made with `dataclasses.replace` fits
+    its own values.
+
     ``tooltip=Tooltip()`` enables passive observation metadata. Extras use
     aligned ``TooltipValues``, never dataframe-bound fields. Activate the
     composed card HTML explicitly with ``interactive_html``.
     """
 
-    x: Sequence[float]
+    x: Sequence[float | date]
     y: Sequence[float | None]
-    x_domain: tuple[float, float]
-    domain: tuple[float, float]
+    x_domain: tuple[float | date, float | date] | None = None
+    domain: tuple[float, float] | None = None
     lower: Sequence[float | None] | None = None
     upper: Sequence[float | None] | None = None
     ref: float | None = None
@@ -407,7 +446,7 @@ class Trend(Region):
             raise SpecError("Trend.x must not be empty")
         if len(x) != len(y):
             raise SpecError("Trend.x and Trend.y must have the same length")
-        _validate_series(x, name="Trend.x", allow_missing=False)
+        _validate_series(x, name="Trend.x", allow_missing=False, allow_dates=True)
         _validate_series(y, name="Trend.y", allow_missing=True)
         if not any(not is_missing(cast(float | None, value)) for value in y):
             raise SpecError("Trend must have at least one drawable point")
@@ -427,8 +466,10 @@ class Trend(Region):
                 if cast(float, lower) > cast(float, upper):
                     raise SpecError(f"Trend.lower[{index}] must not exceed Trend.upper[{index}]")
 
-        _set(self, "x_domain", _canonical_domain(self.x_domain, name="Trend.x_domain"))
-        _set(self, "domain", _canonical_domain(self.domain, name="Trend.domain"))
+        if self.x_domain is not None:
+            _set(self, "x_domain", _canonical_x_domain(self.x_domain, name="Trend.x_domain"))
+        if self.domain is not None:
+            _set(self, "domain", _canonical_domain(self.domain, name="Trend.domain"))
         _require_finite_number(self.ref, name="Trend.ref", optional=True)
         _require_callable(self.fmt, name="Trend.fmt")
         _require_callable(self.axis_fmt, name="Trend.axis_fmt", optional=True)
@@ -447,12 +488,27 @@ class Trend(Region):
         for index, annotation in enumerate(annotations):
             if not isinstance(annotation, (ResolvedRule, ResolvedBand)):
                 raise SpecError(f"Trend.annotations[{index}] must be a resolved annotation")
+        self._place()
+
+    def _place(self) -> PlacedX:
+        """Turn dates into positions, refusing x values and markers that cannot share an axis."""
+        return place_x(
+            (self.x,), self.x_domain, self.annotations, name="Trend", temporal=self.temporal
+        )
 
     def resolve(self, *, width: int, theme: Theme, chrome: CardChrome) -> tuple[InlineSvg, ...]:
         """Render the sparkline and, when requested, its shared x-axis."""
         del chrome
+        placed = self._place()
+        x = placed.xs[0]
+        x_domain, domain = fit_ranges(
+            placed,
+            chain(self.y, self.lower or (), self.upper or ()),
+            ref=self.ref,
+            domain=self.domain,
+        )
         y_axis_gutter = (
-            _sparkline_y_axis_gutter((self.domain,), self.y_axis_fmt or self.fmt)
+            _sparkline_y_axis_gutter((domain,), self.y_axis_fmt or self.fmt)
             if self.show_y_axis
             else 0.0
         )
@@ -476,12 +532,20 @@ class Trend(Region):
                 "Trend vertical projection span must be at least 1 pixel: "
                 f"height ({self.height}) - 2*inset ({2 * self.inset}) = {vertical_span}"
             )
-        for axis, domain in (("x", self.x_domain), ("y", self.domain)):
-            for position in domain_values(self.annotations, axis=axis):  # type: ignore[arg-type]
-                if not domain[0] <= position <= domain[1]:
+        ranges: tuple[tuple[Axis, tuple[float, float], object], ...] = (
+            ("x", x_domain, self.x_domain or x_domain),
+            ("y", domain, self.domain or domain),
+        )
+        for axis, (low, high), given_domain in ranges:
+            for given, position in zip(
+                domain_values(self.annotations, axis=axis),
+                domain_values(placed.annotations, axis=axis),
+                strict=True,
+            ):
+                if not low <= position <= high:
                     raise SpecError(
-                        f"Trend annotation position {position!r} on {axis}-axis lies "
-                        f"outside domain {domain!r}; widen the {axis}-domain."
+                        f"Trend annotation position {given!r} on {axis}-axis lies "
+                        f"outside domain {given_domain!r}; widen the {axis}-domain."
                     )
 
         ribbon_lower = self.lower
@@ -494,8 +558,8 @@ class Trend(Region):
             if ribbon_upper is None:
                 raise SpecError("Trend.lower and Trend.upper must be provided together")
             role = "neutral"
-            for index in range(len(self.x) - 1, -1, -1):
-                if is_missing(self.x[index]) or is_missing(self.y[index]):
+            for index in range(len(x) - 1, -1, -1):
+                if is_missing(x[index]) or is_missing(self.y[index]):
                     continue
                 lower_value = (
                     None if is_missing(ribbon_lower[index]) else cast(float, ribbon_lower[index])
@@ -515,12 +579,12 @@ class Trend(Region):
             lower = ribbon_lower
             upper = ribbon_upper
         spark_svg = sparkline_bar(
-            self.x,
+            x,
             self.y,
             lower,
             upper,
-            x_domain=self.x_domain,
-            domain=self.domain,
+            x_domain=x_domain,
+            domain=domain,
             ref=self.ref,
             color=theme.color(role),
             fmt=self.fmt,
@@ -532,9 +596,9 @@ class Trend(Region):
             inset=self.inset,
             show_endpoint=self.show_endpoint,
             endpoint_width=self.endpoint_width,
-            annotations=self.annotations,
+            annotations=placed.annotations,
             theme=theme,
-            tooltip=_resolved_tooltip(self.tooltip, self.fmt, temporal=self.temporal),
+            tooltip=_resolved_tooltip(self.tooltip, self.fmt, temporal=placed.temporal),
             tooltip_values=self.tooltip_values,
         )
         spark = InlineSvg(spark_svg, width=width, height=self.height)
@@ -543,12 +607,12 @@ class Trend(Region):
 
         axis_fmt = self.axis_fmt
         if axis_fmt is None:
-            axis_fmt = DateAxis() if self.temporal else Number()
+            axis_fmt = DateAxis() if placed.temporal else Number()
         axis_svg = sparkline_axis(
-            x_domain=self.x_domain,
+            x_domain=x_domain,
             fmt=axis_fmt,
             theme=theme,
-            temporal=self.temporal,
+            temporal=placed.temporal,
             width=width,
             height=self.axis_height,
             inset=self.inset,
@@ -717,6 +781,7 @@ class QuantileDotplot(Region):
         marks = _canonical(self.annotations, name="QuantileDotplot.annotations")
         if any(not isinstance(m, (ResolvedRule, ResolvedBand)) or m.axis != "x" for m in marks):
             raise SpecError("QuantileDotplot requires resolved x annotations")
+        refuse_date_marks(cast("tuple[ResolvedAnnotation, ...]", marks), name="QuantileDotplot")
         _set(self, "annotations", marks)
 
     def resolve(self, *, width: int, theme: Theme, chrome: CardChrome) -> tuple[InlineSvg, ...]:

@@ -6,11 +6,12 @@ import html
 import json
 import math
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from itertools import pairwise
 from typing import Any, Literal, NamedTuple, cast
 
+from coeftable._points import fit_ranges, place_x, refuse_date_marks
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
 from coeftable.dotplots import DotLayout, DotValues, layout_dots, prepare_dots
 from coeftable.errors import SpecError
@@ -24,7 +25,10 @@ from coeftable.format import (
     is_missing,
 )
 from coeftable.theme import DEFAULT, Theme, _dotplot_color_domain
-from coeftable.tooltips import Tooltip, TooltipValues, format_tooltip_values
+from coeftable.tooltips import Tooltip, TooltipValues, _date_text, format_tooltip_values
+
+# Frozen and shared, so it is safe as an argument default.
+_DEFAULT_FMT = Number()
 
 _TICK_STEPS = (1.0, 2.0, 2.5, 5.0, 10.0)
 
@@ -290,7 +294,7 @@ def _annotation_fragments(
     layer: Layer,
     theme: Theme,
 ) -> list[str]:
-    """Project and emit one annotation layer inside `area`."""
+    """Project and emit one annotation layer inside `area`; positions are numbers here."""
     fragments: list[str] = []
     for mark in marks:
         if mark.layer != layer:
@@ -306,9 +310,10 @@ def _annotation_fragments(
         low, high = domain
         color = _attr(theme.axis if mark.color is None else mark.color)
         if isinstance(mark, ResolvedRule):
-            if not low <= mark.at <= high:
+            at = cast(float, mark.at)
+            if not low <= at <= high:
                 continue
-            point = project(mark.at)
+            point = project(at)
             if mark.axis == "x":
                 coordinates = (
                     f'x1="{point:.2f}" y1="{area.top:.2f}" x2="{point:.2f}" y2="{area.bottom:.2f}"'
@@ -325,8 +330,8 @@ def _annotation_fragments(
             )
             continue
 
-        start = max(mark.start, low)
-        end = min(mark.end, high)
+        start = max(cast(float, mark.start), low)
+        end = min(cast(float, mark.end), high)
         if start > end:
             continue
         first, second = sorted((project(start), project(end)))
@@ -419,6 +424,7 @@ def _inspection_svg(
 
 def _sparkline_tooltip_trace(
     trace: Trace,
+    xs: Sequence[float | None],
     extras: tuple[tuple[str, tuple[str, ...]], ...],
     *,
     x_domain: tuple[float, float],
@@ -428,14 +434,17 @@ def _sparkline_tooltip_trace(
     tooltip: Tooltip,
     fmt: Format,
 ) -> dict[str, Any]:
-    """Retain original observation order, gaps and duplicate x positions."""
+    """Retain original observation order, gaps and duplicate x positions.
+
+    `xs` holds `trace.x` as numbers.
+    """
     points = []
-    if len({len(trace.x), len(trace.y), len(trace.lower), len(trace.upper)}) != 1:
+    if len({len(xs), len(trace.y), len(trace.lower), len(trace.upper)}) != 1:
         raise SpecError("Tooltip plot x/y/interval arrays must have matching lengths.")
     value_fmt = fmt if tooltip.fmt is None else tooltip.fmt
     x_fmt = Number() if tooltip.x_fmt is None else tooltip.x_fmt
     for index, (x, y, lower, upper) in enumerate(
-        zip(trace.x, trace.y, trace.lower, trace.upper, strict=True)
+        zip(xs, trace.y, trace.lower, trace.upper, strict=True)
     ):
         if x is None or not math.isfinite(x) or not x_domain[0] <= x <= x_domain[1]:
             continue
@@ -1123,7 +1132,7 @@ def forest_bar(
     theme
         Supplies axis and surface colours.
     annotations
-        Resolved x-axis rules and bands rendered around the existing bar.
+        Resolved x-axis rules and bands rendered around the existing bar, at numbers.
     width, height, bar_height, inset
         Geometry in pixels.
     margin
@@ -1136,6 +1145,7 @@ def forest_bar(
     str
         A complete ``<svg>`` element.
     """
+    refuse_date_marks(annotations, name="forest_bar")
     extras = _tooltip_extras(tooltip, tooltip_values, size=1)
     low, high = domain
     plot_width = width - 2 * margin
@@ -1553,7 +1563,8 @@ class Trace(NamedTuple):
     Parameters
     ----------
     x, y
-        Parallel point positions and estimates, equal length.
+        Parallel point positions and estimates, equal length. `x` holds numbers, or
+        dates and datetimes; every trace of a plot must hold the same.
     lower, upper
         Parallel interval bounds, equal length to `x`/`y`.
     color
@@ -1568,7 +1579,7 @@ class Trace(NamedTuple):
         when tooltips are enabled. Static drawing does not display it.
     """
 
-    x: Sequence[float | None]
+    x: Sequence[float | date | None]
     y: Sequence[float | None]
     lower: Sequence[float | None]
     upper: Sequence[float | None]
@@ -1626,102 +1637,46 @@ def _sparkline_y_axis_fragments(
     return parts
 
 
-def sparkline_multi(
+def _draw_sparkline(
     traces: Sequence[Trace],
     *,
-    x_domain: tuple[float, float],
-    domain: tuple[float, float],
+    name: str,
+    x_domain: tuple[float | date, float | date] | None,
+    domain: tuple[float, float] | None,
     ref: float | None,
     ref_color: str,
     fmt: Format,
-    show_y_axis: bool = False,
-    y_axis_fmt: Format | None = None,
-    _y_axis_gutter: float | None = None,
-    width: int = 220,
-    height: int = 30,
-    inset: int = 3,
-    show_endpoint: bool = True,
-    endpoint_width: int = 44,
-    show_clip_indicators: bool = True,
-    annotations: Sequence[ResolvedAnnotation] = (),
-    theme: Theme = DEFAULT,
-    tooltip: Tooltip | None = None,
-    tooltip_values: Sequence[Sequence[TooltipValues]] = (),
+    show_y_axis: bool,
+    y_axis_fmt: Format | None,
+    _y_axis_gutter: float | None,
+    width: int,
+    height: int,
+    inset: int,
+    show_endpoint: bool,
+    endpoint_width: int,
+    show_clip_indicators: bool,
+    annotations: Sequence[ResolvedAnnotation],
+    theme: Theme,
+    tooltip: Tooltip | None,
+    tooltip_values: Sequence[Sequence[TooltipValues]],
 ) -> str:
-    """Render one or more overlaid series as an inline SVG line plot.
-
-    ``tooltip`` enables passive metadata. ``tooltip_values`` is aligned to
-    input traces (empty entries are allowed), with each field matching that
-    trace's observations. It does not change ``Trace`` or drawn geometry.
-
-    Generalises `sparkline_bar` to `N` traces sharing one `x_domain` and
-    `domain`. All ribbons draw first (each in its own trace colour, gated
-    by that trace's `show_ribbon`), then the single dashed reference line
-    in `ref_color`, then all series lines on top, then one endpoint label
-    per trace that has a line. Clipping, the ghost trace and the clip-cap
-    marks are computed independently per trace and drawn in that trace's
-    colour, so two traces clipping at overlapping x on the same edge
-    still produce two distinct cap pairs rather than one merged pair in
-    one trace's colour. The `<clipPath>` itself is geometry-derived
-    (`domain`/`height`/`width` only) and is therefore shared and emitted
-    at most once, regardless of how many traces clip.
-
-    Parameters
-    ----------
-    traces
-        One `Trace` per overlaid series. Each trace's gaps, out-of-domain
-        clipping and clip-cap merging are independent of every other
-        trace's -- misaligned gaps break each trace's own runs only.
-    x_domain
-        Shared x-domain for every trace's `x`. Always table-wide, never
-        padded per row.
-    domain
-        Shared y-domain for every trace's `y`/`lower`/`upper` and for
-        `ref`.
-    ref
-        Reference value for the horizontal dashed line, or `None` to
-        draw no reference line.
-    ref_color
-        Colour of the single shared reference line.
-    fmt
-        Formats each trace's endpoint value label.
-    show_y_axis
-        Enable the quiet in-cell value scale.
-    y_axis_fmt
-        Formats y-axis tick labels independently; defaults to `fmt`.
-    _y_axis_gutter
-        Private reserve override for aligned composite callers.
-    width, height, inset
-        Geometry in pixels.
-    show_endpoint
-        Draw each trace's endpoint value label. Every label anchors at
-        the same `x=right_edge`; with several traces this is
-        all-or-nothing and uncoordinated across traces -- two traces
-        ending at nearby y-values render overlapping text, with no
-        automatic vertical nudge (unlike `sparkline_axis`'s two-tier
-        collision handling). Keep endpoints apart in the data, or turn
-        this off, when traces crowd near the same value.
-    endpoint_width
-        Fixed pixel reserve carved out of `width` for endpoint labels,
-        independent of any label's length. Give `sparkline_axis` the same
-        `width`, `inset`, `show_endpoint` and `endpoint_width`; when
-        `show_y_axis` is enabled, also give it this plot's `domain` as
-        `y_axis_domain` and the effective `y_axis_fmt`.
-    show_clip_indicators
-        Draw the clip-cap marks. The line/ribbon clipping and the ghost
-        trace happen regardless of this flag -- turning it off only
-        removes the cap marks, never the underlying clipping or the
-        true-trajectory ghost.
-    annotations
-        Resolved x- and y-axis rules and bands rendered once around all traces.
-    theme
-        Supplies the fallback axis colour for annotations with `color=None`.
-
-    Returns
-    -------
-    str
-        A complete ``<svg>`` element.
-    """
+    """Draw `sparkline_multi`, naming the surface `name` in errors about its input."""
+    traces = tuple(traces)
+    placed = place_x([trace.x for trace in traces], x_domain, annotations, name=name)
+    x_domain, domain = fit_ranges(
+        placed,
+        (
+            value
+            for trace in traces
+            for column in (trace.y, trace.lower, trace.upper)
+            for value in column
+        ),
+        ref=ref,
+        domain=domain,
+    )
+    annotations = placed.annotations
+    if placed.temporal and tooltip is not None and tooltip.x_fmt is None:
+        tooltip = replace(tooltip, x_fmt=_date_text)
     if tooltip_values and len(tooltip_values) != len(traces):
         raise SpecError("Tooltip values require one entry per input trace.")
     extras = (
@@ -1737,10 +1692,10 @@ def sparkline_multi(
     per_trace = [
         (
             trace,
-            _band_runs(trace.x, trace.y, trace.lower, trace.upper) if trace.show_ribbon else [],
-            _line_runs(trace.x, trace.y),
+            _band_runs(x, trace.y, trace.lower, trace.upper) if trace.show_ribbon else [],
+            _line_runs(x, trace.y),
         )
-        for trace in traces
+        for trace, x in zip(traces, placed.xs, strict=True)
     ]
     any_runs = any(band_runs or line_runs for _, band_runs, line_runs in per_trace)
 
@@ -1886,6 +1841,7 @@ def sparkline_multi(
         payload_traces = [
             _sparkline_tooltip_trace(
                 trace,
+                x,
                 extra,
                 x_domain=x_domain,
                 domain=domain,
@@ -1894,7 +1850,7 @@ def sparkline_multi(
                 tooltip=tooltip,
                 fmt=fmt,
             )
-            for trace, extra in zip(traces, extras, strict=True)
+            for trace, x, extra in zip(traces, placed.xs, extras, strict=True)
         ]
         if any(trace["points"] for trace in payload_traces):
             return _inspection_svg(
@@ -1915,17 +1871,155 @@ def sparkline_multi(
     return _svg(width, height, "".join(body))
 
 
-def sparkline_bar(
-    x: Sequence[float | None],
-    y: Sequence[float | None],
-    lower: Sequence[float | None],
-    upper: Sequence[float | None],
+def sparkline_multi(
+    traces: Sequence[Trace],
     *,
-    x_domain: tuple[float, float],
-    domain: tuple[float, float],
-    ref: float | None,
-    color: str,
-    fmt: Format,
+    x_domain: tuple[float | date, float | date] | None = None,
+    domain: tuple[float, float] | None = None,
+    ref: float | None = None,
+    ref_color: str | None = None,
+    fmt: Format = _DEFAULT_FMT,
+    show_y_axis: bool = False,
+    y_axis_fmt: Format | None = None,
+    _y_axis_gutter: float | None = None,
+    width: int = 220,
+    height: int = 30,
+    inset: int = 3,
+    show_endpoint: bool = True,
+    endpoint_width: int = 44,
+    show_clip_indicators: bool = True,
+    annotations: Sequence[ResolvedAnnotation] = (),
+    theme: Theme = DEFAULT,
+    tooltip: Tooltip | None = None,
+    tooltip_values: Sequence[Sequence[TooltipValues]] = (),
+) -> str:
+    """Render one or more overlaid series as an inline SVG line plot.
+
+    ``tooltip`` enables passive metadata. ``tooltip_values`` is aligned to
+    input traces (empty entries are allowed), with each field matching that
+    trace's observations. It does not change ``Trace`` or drawn geometry.
+
+    Generalises `sparkline_bar` to `N` traces sharing one `x_domain` and
+    `domain`. All ribbons draw first (each in its own trace colour, gated
+    by that trace's `show_ribbon`), then the single dashed reference line
+    in `ref_color`, then all series lines on top, then one endpoint label
+    per trace that has a line. Clipping, the ghost trace and the clip-cap
+    marks are computed independently per trace and drawn in that trace's
+    colour, so two traces clipping at overlapping x on the same edge
+    still produce two distinct cap pairs rather than one merged pair in
+    one trace's colour. The `<clipPath>` itself is geometry-derived
+    (`domain`/`height`/`width` only) and is therefore shared and emitted
+    at most once, regardless of how many traces clip.
+
+    `x` may hold dates or datetimes. `x_domain` and x-axis annotations must then hold
+    dates too, and tooltips show dates. Times with a time zone are placed in UTC and
+    cannot be mixed with times without one; a plain `date` means midnight on the
+    plot's axis and fits beside either. A missing `x` is a gap.
+
+    Parameters
+    ----------
+    traces
+        One `Trace` per overlaid series. Each trace's gaps, out-of-domain
+        clipping and clip-cap merging are independent of every other
+        trace's -- misaligned gaps break each trace's own runs only.
+    x_domain
+        Shared x-domain for every trace's `x`, as numbers, or as dates when `x`
+        holds dates. `None` (the default) spans every trace's `x` and the x-axis
+        annotations with ``affect_domain=True``.
+    domain
+        Shared y-domain for every trace's `y`/`lower`/`upper` and for `ref`.
+        `None` (the default) spans them all, including the bounds of a trace
+        whose ribbon is hidden, and the y-axis annotations with
+        ``affect_domain=True``, plus 8% padding.
+    ref
+        Reference value for the horizontal dashed line, or `None` (the
+        default) to draw no reference line.
+    ref_color
+        Colour of the single shared reference line; `None` (the default)
+        means `theme.muted`.
+    fmt
+        Formats each trace's endpoint value label; `Number()` by default.
+    show_y_axis
+        Enable the quiet in-cell value scale.
+    y_axis_fmt
+        Formats y-axis tick labels independently; defaults to `fmt`.
+    _y_axis_gutter
+        Private reserve override for aligned composite callers.
+    width, height, inset
+        Geometry in pixels.
+    show_endpoint
+        Draw each trace's endpoint value label. Every label anchors at
+        the same `x=right_edge`; with several traces this is
+        all-or-nothing and uncoordinated across traces -- two traces
+        ending at nearby y-values render overlapping text, with no
+        automatic vertical nudge (unlike `sparkline_axis`'s two-tier
+        collision handling). Keep endpoints apart in the data, or turn
+        this off, when traces crowd near the same value.
+    endpoint_width
+        Fixed pixel reserve carved out of `width` for endpoint labels,
+        independent of any label's length. Give `sparkline_axis` the same
+        `width`, `inset`, `show_endpoint` and `endpoint_width`; when
+        `show_y_axis` is enabled, also give it this plot's `domain` as
+        `y_axis_domain` and the effective `y_axis_fmt`.
+    show_clip_indicators
+        Draw the clip-cap marks. The line/ribbon clipping and the ghost
+        trace happen regardless of this flag -- turning it off only
+        removes the cap marks, never the underlying clipping or the
+        true-trajectory ghost.
+    annotations
+        Resolved x- and y-axis rules and bands rendered once around all traces.
+        x-axis positions are dates when `x` holds dates.
+    theme
+        Supplies the fallback colours: `muted` for the reference line and
+        `axis` for annotations with `color=None`.
+
+    Returns
+    -------
+    str
+        A complete ``<svg>`` element.
+
+    Raises
+    ------
+    SpecError
+        When dates and numbers, or times with and without a time zone, are mixed;
+        when a y-axis annotation is at a date; or when a range of dates is out of
+        order.
+    """
+    return _draw_sparkline(
+        traces,
+        name="sparkline_multi",
+        x_domain=x_domain,
+        domain=domain,
+        ref=ref,
+        ref_color=theme.muted if ref_color is None else ref_color,
+        fmt=fmt,
+        show_y_axis=show_y_axis,
+        y_axis_fmt=y_axis_fmt,
+        _y_axis_gutter=_y_axis_gutter,
+        width=width,
+        height=height,
+        inset=inset,
+        show_endpoint=show_endpoint,
+        endpoint_width=endpoint_width,
+        show_clip_indicators=show_clip_indicators,
+        annotations=annotations,
+        theme=theme,
+        tooltip=tooltip,
+        tooltip_values=tooltip_values,
+    )
+
+
+def sparkline_bar(
+    x: Sequence[float | date | None],
+    y: Sequence[float | None],
+    lower: Sequence[float | None] | None = None,
+    upper: Sequence[float | None] | None = None,
+    *,
+    x_domain: tuple[float | date, float | date] | None = None,
+    domain: tuple[float, float] | None = None,
+    ref: float | None = None,
+    color: str | None = None,
+    fmt: Format = _DEFAULT_FMT,
     show_y_axis: bool = False,
     y_axis_fmt: Format | None = None,
     _y_axis_gutter: float | None = None,
@@ -1980,27 +2074,37 @@ def sparkline_bar(
     stays inside it, since a ribbon can be clamped to a sliver of its true
     width while its point stays comfortably in view.
 
-    A one-trace delegate to `sparkline_multi`; kept for the ~20 existing
-    call sites that pass flat parallel arrays and a single `color`.
+    `x` may hold dates or datetimes. `x_domain` and x-axis annotations must then hold
+    dates too, and tooltips show dates. Times with a time zone are placed in UTC and
+    cannot be mixed with times without one; a plain `date` means midnight on the
+    plot's axis and fits beside either. A missing `x` is a gap.
+
+    Draws one trace as `sparkline_multi` does, from flat parallel arrays and a
+    single `color`.
 
     Parameters
     ----------
     x, y
-        Parallel point positions and estimates, equal length.
+        Parallel point positions and estimates, equal length. `x` holds numbers,
+        or dates and datetimes.
     lower, upper
-        Parallel interval bounds, equal length to `x`/`y`.
+        Parallel interval bounds, equal length to `x`/`y`. Give both, or neither
+        for no ribbon.
     x_domain
-        Shared x-domain for `x`. Always table-wide, never padded per row.
+        The x-domain, as numbers, or as dates when `x` holds dates. `None` (the
+        default) spans `x` and the x-axis annotations with ``affect_domain=True``.
     domain
-        Shared y-domain for `y`, `lower`, `upper` and `ref`.
+        The y-domain. `None` (the default) spans `y`, `lower`, `upper`, `ref` and
+        the y-axis annotations with ``affect_domain=True``, plus 8% padding.
     ref
-        Reference value for the horizontal dashed line, or `None` to
-        draw no reference line.
+        Reference value for the horizontal dashed line, or `None` (the
+        default) to draw no reference line.
     color
         Line, ribbon, endpoint, reference-line, ghost-trace and clip-cap
-        colour, resolved from the last point's interval by the caller.
+        colour. `None` (the default) means `theme.neutral`; to colour by the
+        interval's side of `ref`, pass `theme.color(coeftable.role_for(...))`.
     fmt
-        Formats the endpoint value label.
+        Formats the endpoint value label; `Number()` by default.
     show_y_axis
         Enable the quiet in-cell value scale.
     y_axis_fmt
@@ -2023,17 +2127,33 @@ def sparkline_bar(
         off only removes the cap marks, never the underlying clipping or
         the true-trajectory ghost.
     annotations
-        Resolved x- and y-axis rules and bands forwarded once to `sparkline_multi`.
+        Resolved x- and y-axis rules and bands. x-axis positions are dates when
+        `x` holds dates.
     theme
-        Supplies the fallback axis colour for annotations with `color=None`.
+        Supplies the fallback colours: `neutral` for `color` and `axis` for
+        annotations with `color=None`.
 
     Returns
     -------
     str
         A complete ``<svg>`` element.
+
+    Raises
+    ------
+    SpecError
+        When only one of `lower` and `upper` is given; when dates and
+        numbers, or times with and without a time zone, are mixed; when a y-axis
+        annotation is at a date; or when a range of dates is out of order.
     """
-    return sparkline_multi(
+    if (lower is None) != (upper is None):
+        raise SpecError("sparkline_bar: lower and upper must be provided together")
+    if lower is None or upper is None:
+        lower = upper = (None,) * len(y)
+    if color is None:
+        color = theme.neutral
+    return _draw_sparkline(
         [Trace(x=x, y=y, lower=lower, upper=upper, color=color, show_ribbon=True, label="")],
+        name="sparkline_bar",
         x_domain=x_domain,
         domain=domain,
         ref=ref,
@@ -2124,7 +2244,7 @@ def _wrap_axis_with_legend(
 
 def sparkline_axis(
     *,
-    x_domain: tuple[float, float],
+    x_domain: tuple[float | date, float | date],
     fmt: Format | TimeFormat,
     theme: Theme,
     temporal: bool = False,
@@ -2144,7 +2264,9 @@ def sparkline_axis(
     Parameters
     ----------
     x_domain
-        Shared x-domain, table-wide -- see `sparkline_bar`'s `x_domain`.
+        The x-domain of the plots above, as two numbers or two dates. Plots that
+        work out their own x-domain do not report it, so when an annotation widens
+        theirs, give them and this axis the same `x_domain`.
     fmt
         Callable used to label each tick. When `temporal` is True and `fmt`
         is a `DateAxis`, the axis always renders two rows: bare sub-ticks
@@ -2161,7 +2283,8 @@ def sparkline_axis(
         Supplies the axis colour and label size.
     temporal
         Use calendar-aware selection (real month/quarter/year boundaries)
-        instead of `nice_ticks` (decimal steps).
+        instead of `nice_ticks` (decimal steps). Dates in `x_domain` turn this
+        on; set it when `x_domain` holds seconds since 1970.
     width, height, inset
         Geometry in pixels. A two-row axis (see `fmt` above) adds a fixed
         offset to `height` for the grouped row; that addition is not
@@ -2188,7 +2311,16 @@ def sparkline_axis(
     -------
     str
         A complete ``<svg>`` element.
+
+    Raises
+    ------
+    SpecError
+        When `x_domain` mixes a date and a number, or times with and without a time
+        zone, or its dates are out of order; or when the labels leave no room for
+        the axis.
     """
+    placed = place_x((), x_domain, (), name="sparkline_axis", temporal=temporal)
+    x_domain, temporal = cast("tuple[float, float]", placed.x_domain), placed.temporal
     low, high = x_domain
     if (y_axis_domain is None) != (y_axis_fmt is None):
         raise SpecError("sparkline_axis y_axis_domain and y_axis_fmt must be provided together.")
@@ -2460,6 +2592,7 @@ def quantile_dotplot(
     overriding ``color``. ``color_domain`` defaults to the plot domain; pass
     the same limits to separate plots and their axes to compare colours.
     """
+    refuse_date_marks(annotations, name="quantile_dotplot")
     colors = _dotplot_color_domain(gradient, color_domain, domain)
     values = prepare_dots(samples=samples, quantiles=quantiles, dot_count=dot_count)
     row = _prepare_dotplot_row(

@@ -24,7 +24,6 @@ from coeftable.spec import (
     SpecError,
     validate_columns,
 )
-from coeftable.spec import _pad_domain as _pad_domain
 from coeftable.spec import _plot_height as _plot_height
 
 SPLIT_JOINER = "\u2009|\u2009"

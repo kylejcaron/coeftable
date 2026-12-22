@@ -8,6 +8,7 @@ import polars as pl
 import pytest
 
 from coeftable import Band, Rule
+from coeftable._ranges import _bucket_domain, _clamp_domain, _pad_domain, _robust_domain
 from coeftable.format import CIStyle, DateAxis
 from coeftable.frame import resolve
 from coeftable.spec import (
@@ -17,12 +18,8 @@ from coeftable.spec import (
     Scan,
     Sparkline,
     SpecError,
-    _bucket_domain,
-    _clamp_domain,
     _domain_key,
-    _pad_domain,
     _resolve_role,
-    _robust_domain,
     validate_columns,
 )
 from coeftable.theme import DEFAULT
