@@ -531,7 +531,8 @@ def DriverWaterfall(  # noqa: PLR0913
         Names the first and last period in the subtitle and on level bars. With a mapping
         it receives the coordinate from `x`. With a dataframe it receives the period
         column's value, e.g. ``lambda d: f"{d:%b %Y}"`` for dates, and defaults to that
-        value's own text.
+        value's own text. A time with a time zone arrives with a fixed UTC offset instead
+        of the zone's name.
     tooltip
         Attach bar inspection. Each step lists its child's own percent change; the
         primary value is labelled ``"Contribution"`` unless ``value_label`` is set.

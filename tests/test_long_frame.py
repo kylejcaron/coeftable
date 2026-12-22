@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -411,6 +411,8 @@ def test_unread_metrics_are_ignored():
 
 JAN, FEB = date(2026, 1, 1), date(2026, 2, 1)
 MONTHS = ["Jan", "Feb"]
+# The rows hold Feb, then Jan.
+ORDERED_MONTHS = pa.DictionaryArray.from_arrays([1, 0], MONTHS, ordered=True)
 
 
 @pytest.mark.parametrize(
@@ -439,6 +441,20 @@ MONTHS = ["Jan", "Feb"]
         (pl.Series(["before", "after"]), "before"),
         (pl.Series(["Q4 2025", "Q1 2026"]), "Q4 2025"),
         (pl.Series(["2026-W5", "2026-W10"]), "2026-W5"),
+        (pl.Series(["2026/04", "2026/03"]), "2026/03"),
+        (pl.Series(["20260401", "20260301"]), "20260301"),
+        (pl.Series(["2026-04-01T00:00", "2026-03-01T00:00"]), "2026-03-01T00:00"),
+        (pl.Series(["12012025", "01012026"]), "12012025"),
+        (pl.Series(["20122025", "20012026"]), "20122025"),
+        (pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([ORDERED_MONTHS]))), "Jan"),
+        (pa.DictionaryArray.from_arrays([1, 0], MONTHS), "Feb"),
+        (
+            # An hour apart, but both 01:00 on the clock in New York.
+            pl.Series(
+                [datetime(2026, 11, 1, hour, tzinfo=UTC) for hour in (6, 5)]
+            ).dt.convert_time_zone("America/New_York"),
+            "2026-11-01 01:00:00-04:00",
+        ),
     ],
     ids=[
         "dates",
@@ -458,18 +474,29 @@ MONTHS = ["Jan", "Feb"]
         "plain-text",
         "quarter-first",
         "unpadded-week",
+        "year-slash-month",
+        "compact-date",
+        "timestamp-text",
+        "day-first",
+        "day-first-on-the-20th",
+        "arrow-pandas-ordered-dictionary",
+        "pyarrow-unordered-dictionary",
+        "clock-change",
     ],
 )
 def test_period_order(periods, first):
     order = [0, 1] * len(LEVELS)
+    if isinstance(periods, pd.Series):
+        frame, rows = pd.DataFrame, periods.iloc[order].reset_index(drop=True)
+    elif isinstance(periods, pa.Array):
+        frame, rows = pa.table, periods.take(pa.array(order))
+    else:
+        frame, rows = pl.DataFrame, periods[order]
     columns = {
-        "period": periods.iloc[order].reset_index(drop=True)
-        if isinstance(periods, pd.Series)
-        else periods[order],
+        "period": rows,
         "metric": [metric for metric in LEVELS for _ in order[:2]],
         "value": [value for levels in LEVELS.values() for value in levels[:2]],
     }
-    frame = pd.DataFrame if isinstance(periods, pd.Series) else pl.DataFrame
     assert _first_label(_driver_waterfall(frame(columns), "period", **COLUMNS)) == first
 
 
@@ -494,6 +521,8 @@ def test_dates_with_a_hole_are_refused():
         [date(2026, month, 1) for month in (1, 2, 3, 4)],
         [date(2026, 1, 31), date(2026, 2, 28), date(2026, 3, 31), date(2026, 4, 30)],
         [date(2026, month, 1) for month in (1, 4, 7, 10)],
+        # A 4-4-5 calendar's last quarter in a 53-week year: 4, 4 and 6 weeks.
+        [date(2026, 10, 3) + timedelta(weeks=week) for week in (0, 4, 8, 14)],
     ):
         _driver_waterfall(_level_frame(periods, levels), "period", **COLUMNS)
 
@@ -623,13 +652,21 @@ NO_COLUMNS = {"metric": None, "value": None}
                 pa.table(
                     _level_frame(["Feb", "Jan"]).to_dict(as_series=False)
                     | {
-                        "period": pa.DictionaryArray.from_arrays(
-                            [1, 0] * len(LEVELS), MONTHS, ordered=True
+                        "period": pa.chunked_array(
+                            [
+                                ORDERED_MONTHS,
+                                pa.DictionaryArray.from_arrays([0, 1], MONTHS[::-1], ordered=True),
+                            ]
+                            * 2
                         )
                     }
                 )
             ),
-            r"period.*text",
+            r"period.*categories.*text",
+        ),
+        (
+            _with_draws(_edited(lambda row: row | {"draw": [row["draw"]]}, _endpoint_rows())),
+            r"DriverWaterfall.*'draw'.*ids",
         ),
         (_refused_levels(intervals=pl.DataFrame({"a": [1]})), r"intervals must be a mapping"),
         (_refused_levels(_level_frame([None, "2026-Q2", "2026-Q3"])), r"period.*missing"),
@@ -669,7 +706,8 @@ NO_COLUMNS = {"metric": None, "value": None}
         "durations",
         "lists",
         "mixed-types",
-        "pyarrow-ordered-dictionary",
+        "dictionaries-disagree",
+        "list-draw-ids",
         "intervals-frame",
         "null-period",
         "null-level",

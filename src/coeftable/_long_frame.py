@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from itertools import pairwise
 from numbers import Real
@@ -20,8 +20,12 @@ from coeftable.format import coerce_numeric, is_missing
 from coeftable.tooltips import Tooltip, TooltipValues, _field_values
 from coeftable.waterfall import Step, Subtotal
 
-# Text whose order is time order, once every period has the same shape.
-_YEAR_FIRST = re.compile(r"[0-9]{4}(-?Q[0-9]|-?W[0-9]{2}|-[0-9]{2}|-[0-9]{2}-[0-9]{2})?")
+# Text whose order is time order, once every period has the same shape. The first line keeps
+# out eight digits that read as day, month, year, such as 20012026.
+_YEAR_FIRST = re.compile(
+    r"(?!(19|20)(0[1-9]|1[0-2])(19|20)[0-9]{2}$)"
+    r"(19|20)[0-9]{2}[0-9]*([-/ :T.][QW]?[0-9]+|[QW][0-9]+)*Z?"
+)
 
 
 class StepInputs(NamedTuple):
@@ -262,6 +266,13 @@ def _draw_cells(
             raise SpecError(
                 f"{name}: {subject(row)} has a missing draw id in column {column.name!r}"
             )
+        try:
+            set(column.to_list())
+        except TypeError as error:
+            raise SpecError(
+                f"{name}: column {column.name!r} cannot hold draw ids: its values are lists or "
+                "records; use a number or text column, or a tuple of columns"
+            ) from error
     ids: Sequence[Hashable] = columns[0].to_list()
     if len(columns) > 1:
         ids = list(zip(*(column.to_list() for column in columns), strict=True))
@@ -407,6 +418,17 @@ def step_inputs(
     return StepInputs(entries, tooltip, tooltip_values)
 
 
+def _fixed_offset(value: Any) -> Any:
+    """Return a zone-aware time with its UTC offset fixed, and anything else as it came.
+
+    Python compares two times in one zone by their clock readings, which repeat or go
+    backwards when the clocks change; times with fixed offsets compare as instants.
+    """
+    if isinstance(value, datetime) and (offset := value.utcoffset()) is not None:
+        return value.astimezone(timezone(offset))
+    return value
+
+
 def _node_rows(
     frame: nw.DataFrame[Any], nodes: Sequence[str], *, name: str, metric: str, x: str
 ) -> tuple[nw.DataFrame[Any], list[str], list[Any]]:
@@ -423,7 +445,7 @@ def _node_rows(
     row = _first_missing(periods)
     if row is not None:
         raise SpecError(f"{name}: period column {x!r} is missing a value for {names[row]!r}")
-    return frame, names, periods.to_list()
+    return frame, names, [_fixed_offset(period) for period in periods.to_list()]
 
 
 def _is_number(value: object) -> bool:
@@ -443,7 +465,7 @@ def _period_texts(periods: Sequence[Any]) -> list[str]:
 def _refuse_gaps(periods: Sequence[Any], starts: Sequence[Any], *, name: str, x: str) -> None:
     """Refuse sorted dates with a hole: noise estimates treat neighbours as one step apart."""
     gaps = [after - before for before, after in pairwise(starts)]
-    if gaps and max(gaps) >= 1.5 * min(gaps):
+    if gaps and max(gaps) > 1.5 * min(gaps):
         widest = gaps.index(max(gaps))
         before, after = _period_texts(periods)[widest : widest + 2]
         raise SpecError(
@@ -472,6 +494,35 @@ def _period_starts(column: nw.Series[Any], values: Sequence[Any]) -> Sequence[An
     return starts if len(set(starts)) == len(set(values)) else None
 
 
+def _declared_order(column: nw.Series[Any], *, name: str) -> Iterable[Any] | None:
+    """Return the categories of an ordered category column in order, or None for any other."""
+    dtype = column.dtype
+    if isinstance(dtype, nw.Enum):
+        return dtype.categories
+    if dtype != nw.Categorical:
+        return None
+    # Narwhals reports an ordered Arrow dictionary as an unordered category.
+    if column.implementation.is_pyarrow():
+        # `to_arrow` would merge the chunks' dictionaries, hiding any disagreement.
+        data = column.to_native()
+    else:
+        try:
+            data = column.to_arrow()
+        except (ImportError, TypeError, ValueError, NotImplementedError):
+            # Without pyarrow, or with categories it cannot hold, this is no Arrow dictionary.
+            return None
+    if not data.type.ordered:
+        return None
+    orders = [chunk.dictionary.to_pylist() for chunk in getattr(data, "chunks", (data,))]
+    if any(order != orders[0] for order in orders):
+        raise SpecError(
+            f"{name}: period column {column.name!r} combines ordered categories that differ, "
+            "so they give no single order; give every part the same categories, or convert it "
+            "to text and sort the rows by time"
+        )
+    return dict.fromkeys(orders[0])
+
+
 def _ordered_periods(
     column: nw.Series[Any], values: Sequence[Any], *, name: str
 ) -> tuple[list[Any], bool]:
@@ -482,10 +533,10 @@ def _ordered_periods(
         periods = sorted(start, key=start.__getitem__)
         _refuse_gaps(periods, [start[period] for period in periods], name=name, x=column.name)
         return periods, False
-    dtype = column.dtype
-    if isinstance(dtype, nw.Enum):
+    declared = _declared_order(column, name=name)
+    if declared is not None:
         used = set(values)
-        return [category for category in dtype.categories if category in used], False
+        return [category for category in declared if category in used], False
     if all(_is_number(value) and math.isfinite(value) for value in values):
         return sorted(set(values)), False
     if all(isinstance(value, str) for value in values):
@@ -493,13 +544,6 @@ def _ordered_periods(
         shapes = {re.sub("[0-9]", "0", period) for period in periods}
         if len(shapes) == 1 and all(_YEAR_FIRST.fullmatch(period) for period in periods):
             return sorted(periods), False
-        if dtype == nw.Categorical and column.implementation.is_pyarrow():
-            # Narwhals does not report whether these categories are ordered, so row order
-            # could contradict an order the column declares.
-            raise SpecError(
-                f"{name}: period column {column.name!r} is a pyarrow dictionary, whose order "
-                "cannot be read; convert it to text and sort the rows by time"
-            )
         return periods, True
     raise SpecError(
         f"{name}: period column {column.name!r} must hold dates, timestamps, numbers or text, "

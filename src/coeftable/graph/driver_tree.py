@@ -1180,12 +1180,14 @@ def DriverTree(
     generalizing them, and is rejected instead.
 
     With a dataframe the periods are numbered 0, 1, ... in order, and an
-    event's ``at`` is that number. Dates, numbers, pandas periods, ordered
-    categories and year-first text such as ``2026-Q1`` or ``2026-03`` are
-    sorted. Other text keeps the order of its rows, which must be the same for
-    every metric. Every metric needs exactly one value per period, and dates
-    with a hole are refused. A number or text period that is absent for every
-    metric cannot be detected.
+    event's ``at`` is that number. Dates, numbers, pandas periods and ordered
+    categories are sorted, and so is text that starts with a four-digit year
+    and otherwise holds only digits and separators, such as ``2026-Q1``,
+    ``2026-W05``, ``2026/03``, ``20260301`` or ``2026-03-01T00:00``, when every
+    period has the same shape. Other text keeps the order of its rows, which
+    must be the same for every metric. Every metric needs exactly one value
+    per period, and dates with a hole are refused. A number or text period
+    that is absent for every metric cannot be detected.
 
     ``caption`` is optional text placed on the root card. It defaults to
     ``None``, so nothing renders unless a caller supplies one -- this
@@ -1204,10 +1206,11 @@ def DriverTree(
     ... for ``x`` counted from zero); supply a callable such as
     ``lambda i: f"M{int(i) + 1}"`` to label monthly, daily, or quarterly data.
     With a dataframe it receives the period column's own value, for example
-    ``lambda d: f"{d:%b %Y}"`` for dates, and defaults to that value's text; a
-    position between two periods takes the earlier one's label. It labels the
-    shared event strip's ticks and pins and is every card's own sparkline
-    ``axis_fmt``, so the strip and every card's x axis always agree.
+    ``lambda d: f"{d:%b %Y}"`` for dates, and defaults to that value's text. A
+    time with a time zone arrives with a fixed UTC offset instead of the
+    zone's name. A position between two periods takes the earlier one's
+    label. The same text labels the shared event strip's ticks and pins and
+    every card's own sparkline x axis, so they always agree.
 
     ``strip_title`` is optional text placed above the shared event strip, and
     likewise defaults to ``None`` -- the strip carries whatever events the
