@@ -648,7 +648,11 @@ def _apply_breakout_honesty(
     if residual is not None:
         resid_id = f"resid_{parent}_{breakout.key}"
         _reserve_residual_id(resid_id, (parent, breakout.key), seen_nodes, resid_ids)
-        subtitle = f"identity residual ({gap:.0%} of {titles[parent]})"
+        subtitle = (
+            "unexplained part of the change"
+            if identity_holds
+            else f"identity residual ({gap:.0%} of {titles[parent]})"
+        )
         outcome.residuals[(parent, breakout.key)] = _Residual(
             resid_id, parent, *residual, subtitle
         )

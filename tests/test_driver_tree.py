@@ -134,6 +134,9 @@ def test_a_small_additive_gap_gets_a_residual_when_it_would_show(parent, first, 
         (0.0, 1.0, 2.0),
     )
     assert [w.label for w in report.graph.wires if w.dst == "resid_p_k"] == expected
+    # The level gap would round to a confusing 0%, so the card names the change instead.
+    subtitles = [card.subtitle for node, card in report.graph.nodes if node == "resid_p_k"]
+    assert subtitles == ["unexplained part of the change"] * len(expected)
 
 
 def _broken_fixture() -> GraphReport:
