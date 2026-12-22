@@ -476,9 +476,14 @@ def test_endpoint_identity_gap_only_ever_raises_spec_error():
         (float("nan"), 10.0),
         (10**400, 10.0),  # overflows on conversion
     )
-    for parent in bad_parents:
+    bad_shapes = (
+        ((), children),  # empty parent
+        ((4.0, 6.0), [[], []]),  # empty children
+        ((4.0, 5.0, 6.0), children),  # both endpoints agree, but the lengths differ
+    )
+    for parent, parts in (*((parent, children) for parent in bad_parents), *bad_shapes):
         with pytest.raises(SpecError):
-            endpoint_identity_gap(parent, children, "+")  # ty: ignore[invalid-argument-type]
+            endpoint_identity_gap(parent, parts, "+")  # ty: ignore[invalid-argument-type]
 
     # A well-formed parent still scores.
     assert endpoint_identity_gap((4.0, 6.0), children, "+") == pytest.approx(0.0)

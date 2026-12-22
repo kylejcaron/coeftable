@@ -268,8 +268,10 @@ def implied_series(children: Sequence[Sequence[float]], op: str) -> tuple[float,
     return tuple(_combine_column(tuple(column), op) for column in columns)
 
 
-def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], op: str) -> float:
-    """Mean relative discrepancy between a parent and its combined children."""
+def _parent_and_implied(
+    parent: Sequence[float], children: Sequence[Sequence[float]], op: str
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Coerce the parent and combine its children, refusing empty or mismatched series."""
     try:
         values = tuple(float(value) for value in parent)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -279,6 +281,12 @@ def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], o
     implied = implied_series(children, op)
     if len(implied) != len(values):
         raise SpecError("decomposition children must match the parent's length")
+    return values, implied
+
+
+def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], op: str) -> float:
+    """Mean relative discrepancy between a parent and its combined children."""
+    values, implied = _parent_and_implied(parent, children, op)
     for value in values:
         if not math.isfinite(value) or value == 0.0:
             raise SpecError("decomposition parent values must be finite and non-zero")
@@ -367,14 +375,8 @@ def endpoint_identity_gap(
     (`log_ratio(child[-1], child[0])`), so whether to trust them has to be
     judged at the endpoints too, not smoothed away by an in-between average.
     """
-    implied = implied_series(children_series, op)
-    # Coerced the way `identity_gap` coerces its own parent, so this public
-    # function meets the module's one contract -- only `SpecError` escapes --
-    # for non-numeric input as well as for zero and non-finite input.
-    try:
-        first, last = float(parent_series[0]), float(parent_series[-1])
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise SpecError("decomposition parent values must be finite numbers") from exc
+    values, implied = _parent_and_implied(parent_series, children_series, op)
+    first, last = values[0], values[-1]
     for value in (first, last):
         if not math.isfinite(value) or value == 0.0:
             raise SpecError("decomposition parent values must be finite and non-zero")
