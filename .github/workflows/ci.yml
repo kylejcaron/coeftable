@@ -43,7 +43,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
-      - run: uv run --extra dev --with "great-tables==0.22.0" python -m pytest --no-cov
+      - run: uv run --with nox nox -s tests_oldest_great_tables
 
   browser:
     runs-on: ubuntu-latest
