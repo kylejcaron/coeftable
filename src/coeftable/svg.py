@@ -1728,7 +1728,11 @@ def _add_axis_and_legend(
     """
     if clip:
         # Not a <clipPath>: browsers drop one whose id is first defined by a hidden plot.
-        plot = f'<svg width="{width}" height="{height}" overflow="hidden">{plot}</svg>'
+        # A style, because page CSS such as `svg{overflow:visible}` beats an attribute.
+        plot = (
+            f'<svg width="{width}" height="{height}" '
+            f'style="width:{width}px;height:{height}px;overflow:hidden">{plot}</svg>'
+        )
     axis_parts, axis_height = _sparkline_axis_parts(
         x_domain,
         fmt=axis_fmt or (DateAxis() if temporal else Number()),

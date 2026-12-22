@@ -199,7 +199,10 @@ def test_lines_outside_their_range_stay_in_the_plot_after_a_hidden_copy(page):
         height=60,
         show_axis=True,
     )
-    page.set_content(f'<div style="display:none">{plot}</div><div id="shown">{plot}</div>')
+    page.set_content(
+        "<style>svg{overflow:visible}</style>"
+        f'<div style="display:none">{plot}</div><div id="shown">{plot}</div>'
+    )
     # Whether a line is drawn at any pixel of the plot, and at any pixel around it.
     drawn = page.locator("#shown > svg").evaluate("""svg => {
         const box = svg.getBoundingClientRect(), top = -svg.viewBox.baseVal.y;

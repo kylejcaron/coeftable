@@ -649,7 +649,10 @@ def test_own_axis_matches_the_separate_one(x, options, by_hand):
 
 def test_clipped_lines_stay_in_the_plot_without_an_id():
     options: dict[str, Any] = {"domain": (1.1, 1.5), "height": 60}
-    frame = f'<svg width="220" height="60" overflow="hidden">{_inside(_multi(**options))}</svg>'
+    frame = (
+        '<svg width="220" height="60" style="width:220px;height:60px;overflow:hidden">'
+        f"{_inside(_multi(**options))}</svg>"
+    )
     assert frame in _multi(show_axis=True, **options)
 
 
