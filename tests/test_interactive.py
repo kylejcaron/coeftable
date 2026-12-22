@@ -4,7 +4,15 @@ import pytest
 
 from coeftable import Tooltip, TooltipValues, interactive_html
 from coeftable.errors import SpecError
-from coeftable.plots import Step, Trace, forest_bar, sparkline_bar, sparkline_multi, waterfall
+from coeftable.plots import (
+    Step,
+    Trace,
+    forest_bar,
+    sparkline_bar,
+    sparkline_multi,
+    waterfall,
+    waterfall_multi,
+)
 from coeftable.theme import DEFAULT
 
 
@@ -582,3 +590,22 @@ def test_waterfall_selection_along_each_axis(page, orientation):
     assert heading.inner_text() == "Conversion rate"
     page.keyboard.press("End")
     assert heading.inner_text() == "Total change"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_grouped_waterfall_step_lists_every_group(page, orientation):
+    svg = waterfall_multi(
+        {
+            "Q1 to Q2": [Step("Traffic", 5.2), Step("Returns", -1.6)],
+            "Q2 to Q3": [Step("Returns", 0.7), Step("Traffic", 2.4)],
+        },
+        orientation=orientation,
+        tooltip=Tooltip(),
+    )
+    page.set_content(interactive_html(svg))
+    # The centre of the plot is on the second of its three rows or columns.
+    page.locator(".ct-tooltip-target").hover()
+    text = _text(page)
+    assert text.startswith("Returns\n")
+    assert "Q1 to Q2\nValue: -1.60" in text and "Q2 to Q3\nValue: +0.70" in text
