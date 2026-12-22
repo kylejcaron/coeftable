@@ -315,7 +315,7 @@ def _grouped_rows(
     centres = [top + (index + 0.5) * pitch for index in range(count)]
     offsets = [(group - (groups - 1) / 2) * slot for group in range(groups)]
 
-    parts = _draw_legend(chips, colors, left, theme)
+    parts = _draw_legend(chips, colors, left, theme) if legend else []
     rule_y = bottom - pitch
     parts.append(_line(0, rule_y, width, rule_y, theme.rule))
     parts.append(_line(project(0.0), top, project(0.0), bottom, theme.axis))
@@ -424,7 +424,7 @@ def _grouped_columns(
         'stroke-linejoin="round"'
     )
 
-    parts = _draw_legend(chips, colors, gutter, theme)
+    parts = _draw_legend(chips, colors, gutter, theme) if legend else []
     rule_x = gutter + (count - 1) * column
     rule_bottom = plot_bottom + _VERTICAL_LABEL_BAND - 4
     parts.append(_line(rule_x, chips.height, rule_x, rule_bottom, theme.rule))

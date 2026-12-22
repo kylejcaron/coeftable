@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from itertools import pairwise
 from typing import Any, NamedTuple, cast
 
@@ -21,6 +21,7 @@ from coeftable._columns import (
     _require_columns,
     as_frame,
 )
+from coeftable._points import _from_numpy
 from coeftable.errors import SpecError
 from coeftable.tooltips import Tooltip, TooltipField, TooltipValues, _field_values
 from coeftable.waterfall import Step, Subtotal
@@ -84,12 +85,15 @@ class LevelInputs(NamedTuple):
         Names a coordinate in `x`.
     samples
         Start and end draws by node id, or None.
+    periods
+        The dataframe's period at each coordinate in `x`, or None without a dataframe.
     """
 
     series: Mapping[str, Sequence[float]]
     x: Sequence[float]
     period_label: Callable[[float], str]
     samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None
+    periods: Sequence[Any] | None = None
 
 
 def _draw_columns(draw: str | tuple[str, ...] | None) -> tuple[str, ...]:
@@ -908,4 +912,79 @@ def level_inputs(
             value=value,
             draw=_draw_columns(draw),
         ),
+        periods,
     )
+
+
+def _midnight_date(value: Any) -> date | None:
+    """Return the date of a time at midnight, or None for anything else."""
+    return value.date() if isinstance(value, datetime) and value.time() == time.min else None
+
+
+def period_pairs(
+    pairs: object, periods: Sequence[Any], *, name: str
+) -> dict[tuple[Any, Any], tuple[int, int]]:
+    """Find the positions in `periods` of each pair's start and end.
+
+    Parameters
+    ----------
+    pairs
+        ``(start, end)`` values of `periods`. A date matches a time at midnight that day,
+        and the reverse.
+    periods
+        Every period, in order.
+    name
+        What to call `pairs` in errors.
+
+    Returns
+    -------
+    dict
+        Positions by the caller's pair, in the caller's order.
+
+    Raises
+    ------
+    SpecError
+        When there are fewer than two pairs, or one is not a pair, repeats another, is not
+        in order or names an unknown period.
+    """
+    if isinstance(pairs, (str, bytes)) or not isinstance(pairs, Iterable):
+        raise SpecError(f"{name} must be a sequence of (start, end) pairs")
+    positions: dict[Any, int] = {period: index for index, period in enumerate(periods)}
+    for index, period in enumerate(periods):
+        positions.setdefault(_midnight_date(period) or period, index)
+
+    def position(value: Any, *, where: str) -> int:
+        plain = _from_numpy(value)
+        try:
+            found = positions.get(plain)
+        except TypeError:
+            found = None
+        # A time zone would make this the date in that zone, not in the column's.
+        if found is None and getattr(plain, "tzinfo", None) is None:
+            day = _midnight_date(plain)
+            found = None if day is None else positions.get(day)
+        if found is None:
+            known = [_midnight_date(period) or period for period in periods]
+            raise SpecError(
+                f"{where} names {value!r}, which is not a period; the periods are {known}"
+            )
+        return found
+
+    found: dict[tuple[Any, Any], tuple[int, int]] = {}
+    entries = list(pairs)
+    for index, entry in enumerate(entries):
+        where = f"{name}[{index}]"
+        if isinstance(entry, (str, bytes)) or not isinstance(entry, Sequence) or len(entry) != 2:
+            raise SpecError(f"{where} must be a (start, end) pair, got {entry!r}")
+        start, end = entry
+        ends = (position(start, where=where), position(end, where=where))
+        if ends[0] >= ends[1]:
+            raise SpecError(f"{where} starts at {start!r}, which must come before its end {end!r}")
+        if ends in found.values():
+            raise SpecError(
+                f"{where} repeats {name.rpartition('.')[2]}[{[*found.values()].index(ends)}]"
+            )
+        found[start, end] = ends
+    if len(entries) < 2:
+        raise SpecError(f"{name} needs at least two (start, end) pairs, got {len(entries)}")
+    return found

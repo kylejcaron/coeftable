@@ -8,6 +8,9 @@ waterfall emitter's inputs (``Step`` entries, ``observed_total``, ``Subtotal``,
 ``coeftable.plots.waterfall``. With joint draws the arithmetic runs once per draw, and
 a ``+`` breakout's observed change reaches the layout as a per-draw vector, a form the
 public emitter does not accept.
+
+``DriverWaterfallGroup`` does the same for several pairs of periods and draws them on one
+axis, as ``coeftable.plots.waterfall_multi`` does.
 """
 
 from __future__ import annotations
@@ -19,10 +22,12 @@ from typing import Any, Literal, cast
 
 from narwhals.typing import IntoDataFrame
 
-from coeftable._long_frame import level_inputs
+from coeftable._long_frame import level_inputs, period_pairs
+from coeftable._waterfall_multi_svg import group_colors, render_waterfalls
 from coeftable._waterfall_svg import _check_frame, render_waterfall
 from coeftable.cards import DEFAULT_CHROME, Adornment, Badge, Card, CardChrome, Metric, Region
-from coeftable.cards.adornments import InlineSvg
+from coeftable.cards.adornments import CaptionRow, InlineSvg
+from coeftable.cards.measure import _budget, text_line_plan
 from coeftable.cards.regions import _svg_height
 from coeftable.errors import SpecError
 from coeftable.format import Format, Percent, _formatted
@@ -49,7 +54,15 @@ from coeftable.graph.honesty import _percent, endpoint_interval, log_ratio
 from coeftable.graph.timeline import default_period_label
 from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
 from coeftable.tooltips import Tooltip, TooltipValues, _match_by_name
-from coeftable.waterfall import Level, Step, Subtotal, _draws, layout_waterfall
+from coeftable.waterfall import (
+    Level,
+    Step,
+    Subtotal,
+    _draws,
+    _naming,
+    layout_waterfall,
+    layout_waterfalls,
+)
 
 type Units = Literal["percent", "absolute", "level"]
 # A node's start and end draws, index-aligned with every other node's.
@@ -219,6 +232,7 @@ def _subtotals_after(
     *,
     order: str,
     max_steps: int | None,
+    surface: str = "DriverWaterfall",
 ) -> dict[str, tuple[str, ...]]:
     """Group subtotal labels by the child they follow, refusing placements that cannot draw.
 
@@ -227,23 +241,40 @@ def _subtotals_after(
     """
     if subtotals and (order == "magnitude" or max_steps is not None):
         raise SpecError(
-            "DriverWaterfall.subtotals need the given order: they cannot be combined with "
+            f"{surface}.subtotals need the given order: they cannot be combined with "
             "order='magnitude' or max_steps"
         )
     after: dict[str, list[str]] = {}
     for label, child in subtotals.items():
         if child not in breakout.children:
             raise SpecError(
-                f"DriverWaterfall.subtotals[{label!r}] names {child!r}, which is not a "
+                f"{surface}.subtotals[{label!r}] names {child!r}, which is not a "
                 f"child of breakout {breakout.key!r}"
             )
         if child == breakout.children[-1]:
             raise SpecError(
-                f"DriverWaterfall.subtotals[{label!r}] follows the last child {child!r}; "
+                f"{surface}.subtotals[{label!r}] follows the last child {child!r}; "
                 "the total bar already closes the chart there"
             )
         after.setdefault(child, []).append(label)
     return {child: tuple(labels) for child, labels in after.items()}
+
+
+def _resolved(
+    series: Mapping[str, Sequence[float]],
+    titles: Mapping[str, str],
+    parent: str,
+    breakout: Breakout,
+    x_values: tuple[float, ...],
+) -> tuple[Breakout, dict[str, tuple[float, ...]]]:
+    """Return the breakout with its operator, and the levels of the parent and its children."""
+    breakout_map = _build_breakout_map({parent: (breakout,)})
+    topology = _build_topology(breakout_map)
+    node_series = _collect_node_series(topology, series, titles, x_values)
+    if breakout.op is None:
+        breakout_map = _resolve_operators(breakout_map, node_series)
+    (breakout,) = breakout_map[parent]
+    return breakout, node_series
 
 
 def _bridge(
@@ -261,20 +292,16 @@ def _bridge(
     samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None,
     direction: Direction,
     period_label: Callable[[float], str],
+    surface: str = "DriverWaterfall",
 ) -> _Bridge:
     """Decompose `parent`'s change over `breakout` with `DriverTree`'s own arithmetic.
 
     Without `samples` the observed first and last levels are the one draw.
     """
-    x_values, _, _ = _prepare_x(x, name="DriverWaterfall.x", minimum=2)
-    breakout_map = _build_breakout_map({parent: (breakout,)})
-    topology = _build_topology(breakout_map)
-    node_series = _collect_node_series(topology, series, titles, x_values)
-    if breakout.op is None:
-        breakout_map = _resolve_operators(breakout_map, node_series)
-    (breakout,) = breakout_map[parent]
+    x_values, _, _ = _prepare_x(x, name=f"{surface}.x", minimum=2)
+    breakout, node_series = _resolved(series, titles, parent, breakout, x_values)
     op = _resolved_op(breakout)
-    roles = _node_roles(topology.node_order, node_series, direction)
+    roles = _node_roles(list(node_series), node_series, direction)
     parent_series = node_series[parent]
     children_series = [node_series[child] for child in breakout.children]
     # Decided once on the observed series and reused for every draw.
@@ -296,7 +323,9 @@ def _bridge(
         units=units,
         identity_holds=identity_holds,
     )
-    after = _subtotals_after(subtotals, breakout, order=order, max_steps=max_steps)
+    after = _subtotals_after(
+        subtotals, breakout, order=order, max_steps=max_steps, surface=surface
+    )
     entries: list[Step | Subtotal] = []
     for child, values in zip(breakout.children, contributions, strict=True):
         if samples is not None:
@@ -348,41 +377,43 @@ def _validate_inputs(
     period_label: object,
     chrome: object,
     width: object,
+    surface: str = "DriverWaterfall",
+    allowed_units: tuple[Units, ...] = _UNITS,
 ) -> None:
     if not isinstance(titles, Mapping):
-        raise SpecError("DriverWaterfall.titles must be a mapping")
-    _non_empty_str(parent, name="DriverWaterfall.parent")
+        raise SpecError(f"{surface}.titles must be a mapping")
+    _non_empty_str(parent, name=f"{surface}.parent")
     if not isinstance(breakout, Breakout):
-        raise SpecError("DriverWaterfall.breakout must be a Breakout")
+        raise SpecError(f"{surface}.breakout must be a Breakout")
     if not callable(fmt):
-        raise SpecError("DriverWaterfall.fmt must be callable")
-    if units not in _UNITS:
-        raise SpecError(f"DriverWaterfall.units must be one of {_UNITS}, got {units!r}")
+        raise SpecError(f"{surface}.fmt must be callable")
+    if units not in allowed_units:
+        raise SpecError(f"{surface}.units must be one of {allowed_units}, got {units!r}")
     if not isinstance(subtotals, Mapping):
-        raise SpecError("DriverWaterfall.subtotals must be a mapping")
+        raise SpecError(f"{surface}.subtotals must be a mapping")
     if intervals is not None:
         if not isinstance(intervals, Mapping):
-            raise SpecError("DriverWaterfall.intervals must be a mapping or None")
+            raise SpecError(f"{surface}.intervals must be a mapping or None")
         unknown = [child for child in intervals if child not in breakout.children]
         if unknown:
             raise SpecError(
-                f"DriverWaterfall.intervals names {unknown}, which are not children of "
+                f"{surface}.intervals names {unknown}, which are not children of "
                 f"breakout {breakout.key!r}"
             )
     if samples is not None and (intervals is not None or total_interval is not None):
         raise SpecError(
-            "DriverWaterfall.samples give their own intervals; they cannot be combined "
+            f"{surface}.samples give their own intervals; they cannot be combined "
             "with intervals or total_interval"
         )
-    _check_level_fmt(level_fmt, name="DriverWaterfall.level_fmt")
+    _check_level_fmt(level_fmt, name=f"{surface}.level_fmt")
     if direction not in _DIRECTIONS:
-        raise SpecError("DriverWaterfall.direction must be valid")
+        raise SpecError(f"{surface}.direction must be valid")
     if not callable(period_label):
-        raise SpecError("DriverWaterfall.period_label must be callable")
+        raise SpecError(f"{surface}.period_label must be callable")
     if not isinstance(chrome, CardChrome):
-        raise SpecError("DriverWaterfall.chrome must be a CardChrome")
+        raise SpecError(f"{surface}.chrome must be a CardChrome")
     if isinstance(width, bool) or not isinstance(width, int) or width < 1:
-        raise SpecError("DriverWaterfall.width must be a positive int")
+        raise SpecError(f"{surface}.width must be a positive int")
 
 
 def _tooltip_inputs(
@@ -677,3 +708,237 @@ def DriverWaterfall(  # noqa: PLR0913
         chrome=chrome,
         theme=theme,
     )
+
+
+def _pair_lines(
+    name: str, numbers: str, color: str, width: int, chrome: CardChrome
+) -> list[CaptionRow]:
+    """Write a pair's line above the plot, on more rows when it does not fit in one."""
+    room = width - chrome.swatch_width - chrome.swatch_gap
+    budget = _budget(room, chrome.caption_size, chrome.char_width_ratio)
+    rows = [f"{name} {numbers}"]
+    if len(rows[0]) > budget:
+        rows = [
+            row
+            for text in (name, numbers)
+            for row in text_line_plan(text, budget=budget, max_lines=len(text))
+        ]
+    first, *rest = rows
+    return [CaptionRow(first, color=color, dash="solid"), *map(CaptionRow, rest)]
+
+
+def DriverWaterfallGroup(
+    series: Mapping[str, Sequence[float]] | IntoDataFrame,
+    titles: Mapping[str, str],
+    parent: str,
+    breakout: Breakout,
+    fmt: Format,
+    x: Sequence[float] | str,
+    *,
+    periods: Sequence[tuple[Any, Any]],
+    metric: str | None = None,
+    value: str | None = None,
+    units: Literal["percent", "absolute"] = "percent",
+    orientation: Literal["horizontal", "vertical"] = "horizontal",
+    order: Literal["given", "magnitude"] = "given",
+    max_steps: int | None = None,
+    subtotals: Mapping[str, str] = _NO_SUBTOTALS,
+    series_colors: Mapping[tuple[Any, Any], str] | None = None,
+    level_fmt: Format | Mapping[str, Format] | None = None,
+    total_label: str = "Total change",
+    period_label: Callable[[Any], str] = default_period_label,
+    domain: tuple[float, float] | None = None,
+    tooltip: Tooltip | None = None,
+    theme: Theme = DEFAULT,
+    chrome: CardChrome = DEFAULT_CHROME,
+    width: int = 560,
+    height: int | None = None,
+) -> Card:
+    """Compare a breakout's waterfall between pairs of periods, on one axis in one card.
+
+    Each pair is `DriverWaterfall` on the levels from its start to its end, and the pairs
+    are drawn as `coeftable.plots.waterfall_multi` draws groups::
+
+        DriverWaterfallGroup(
+            levels,
+            titles,
+            "revenue",
+            funnel,
+            fmt,
+            "quarter",
+            metric="metric",
+            value="level",
+            periods=[("Q1", "Q2"), ("Q2", "Q3")],
+        )
+
+    The operator of a ``Breakout(op=None)`` is inferred once, from every period, so all
+    pairs use the same one. For intervals, joint draws, extra tooltip values or a level
+    axis, draw a separate `DriverWaterfall` for each pair.
+
+    Parameters
+    ----------
+    series, titles, parent, breakout, fmt, x, metric, value
+        As for `DriverWaterfall`, with at least three periods. Children need different
+        titles.
+    periods
+        Two or more ``(start, end)`` pairs, each in time order. With a dataframe, `start`
+        and `end` are values of its period column; a date also matches a timestamp at
+        midnight. With a mapping, they are coordinates in `x`. Pairs may overlap or leave
+        periods out.
+    units
+        ``"percent"`` or ``"absolute"``, as for `DriverWaterfall`; each pair is measured
+        from its own start.
+    orientation, total_label, domain
+        As for `coeftable.plots.waterfall_multi`.
+    order, max_steps
+        As for `coeftable.plots.waterfall_multi`: children are ranked by their largest
+        absolute contribution in any pair.
+    subtotals
+        Subtotal label to the child it follows.
+    series_colors
+        Colours by pair, written as in `periods`. A pair left out takes the theme's series
+        colour for its position, skipping reds and greens.
+    level_fmt, period_label
+        As for `DriverWaterfall`; they format each pair's line above the plot.
+    tooltip
+        Attach inspection that shows every pair at the selected child, with the child's own
+        percent change. It cannot have ``fields``.
+    theme, chrome
+        Colours and card chrome.
+    width
+        Card width in pixels; the plot fills the width inside the chrome.
+    height
+        Plot height in pixels, or None to derive it from the number of children and pairs.
+
+    Returns
+    -------
+    Card
+        Titled with the parent, then the operator badge, a ``×`` gap badge for each pair
+        whose identity misses by more than ``RESIDUAL_WARN``, one line per pair in its
+        colour with its periods, levels and percent change, and the waterfalls.
+
+    Raises
+    ------
+    SpecError
+        On invalid inputs, and on everything `DriverWaterfall` refuses for one pair, naming
+        the pair.
+    ColumnNotFoundError
+        When a named column is not in the dataframe.
+    """
+    surface = "DriverWaterfallGroup"
+    _validate_inputs(
+        titles,
+        parent,
+        breakout,
+        fmt,
+        units=units,
+        subtotals=subtotals,
+        intervals=None,
+        total_interval=None,
+        samples=None,
+        level_fmt=level_fmt,
+        direction="higher_is_better",
+        period_label=period_label,
+        chrome=chrome,
+        width=width,
+        surface=surface,
+        allowed_units=("percent", "absolute"),
+    )
+    if series_colors is not None and not isinstance(series_colors, Mapping):
+        raise SpecError(f"{surface}.series_colors must be a mapping of pair to color")
+    if tooltip is not None and tooltip.fields:
+        raise SpecError(f"{surface}.tooltip cannot have fields")
+    levels = level_inputs(
+        series,
+        x,
+        name=surface,
+        nodes=(parent, *breakout.children),
+        minimum=3,
+        metric=metric,
+        value=value,
+        period_label=period_label,
+        default_label=default_period_label,
+    )
+    x_values, _, _ = _prepare_x(levels.x, name=f"{surface}.x", minimum=3)
+    pairs = period_pairs(
+        periods, x_values if levels.periods is None else levels.periods, name=f"{surface}.periods"
+    )
+    with _naming(surface):
+        _check_frame(orientation, height)
+        breakout, node_series = _resolved(levels.series, titles, parent, breakout, x_values)
+    # Checked here too, so that a refusal does not name one pair.
+    _subtotals_after(subtotals, breakout, order=order, max_steps=max_steps, surface=surface)
+    bridges: dict[tuple[Any, Any], _Bridge] = {}
+    for pair, (first, last) in pairs.items():
+        window = slice(first, last + 1)
+        with _naming(f"{surface}: pair {pair!r}"):
+            bridges[pair] = _bridge(
+                {node: values[window] for node, values in node_series.items()},
+                titles,
+                parent,
+                breakout,
+                x_values[window],
+                units=units,
+                subtotals=subtotals,
+                order=order,
+                max_steps=max_steps,
+                intervals=None,
+                samples=None,
+                direction="higher_is_better",
+                period_label=levels.period_label,
+                surface=surface,
+            )
+    layout = layout_waterfalls(
+        {pair: bridge.entries for pair, bridge in bridges.items()},
+        name=surface,
+        fmt=fmt,
+        observed_total={
+            pair: bridge.observed_total
+            for pair, bridge in bridges.items()
+            if bridge.observed_total is not None
+        },
+        residual_label=_RESIDUAL_LABEL,
+        total_label=total_label,
+        order=order,
+        max_steps=max_steps,
+        ci=0.90,
+        ci_label=None,
+        domain=domain,
+    )
+    colors = group_colors(layout.names, series_colors, theme)
+    names = tuple(" \u2192 ".join(bridge.periods) for bridge in bridges.values())
+    inputs = [_tooltip_inputs(tooltip, (), bridge, breakout) for bridge in bridges.values()]
+    plot_width = width - 2 * (chrome.padding + chrome.border_width)
+    with _naming(surface):
+        svg = render_waterfalls(
+            layout._replace(names=names),
+            colors=colors,
+            orientation=orientation,
+            fmt=fmt,
+            theme=theme,
+            width=plot_width,
+            height=height,
+            tooltip=inputs[0][0],
+            tooltip_values=[extras for _, extras in inputs],
+            legend=False,
+        )
+
+    content: list[Region | Adornment] = [
+        Badge(_operator_badge_text(_resolved_op(breakout)), role="neutral")
+    ]
+    lines: list[CaptionRow] = []
+    # One format for every pair, chosen from all of the parent's levels.
+    parent_fmt = _level_format(level_fmt, parent, node_series[parent])
+    for name, color, bridge in zip(names, colors, bridges.values(), strict=True):
+        if bridge.gap_badge is not None:
+            content.append(Badge(f"{name}: {bridge.gap_badge}", role="unfavorable"))
+        ends = " \u2192 ".join(
+            _formatted(parent_fmt, level, name=f"{surface}.level_fmt")
+            for level in (bridge.parent_levels[0], bridge.parent_levels[-1])
+        )
+        change = _own_change_subtitle(bridge.parent_levels, _CHANGE_FORMAT)
+        numbers = ends if change is None else f"{ends} ({change})"
+        lines += _pair_lines(f"{name}:", numbers, color, plot_width, chrome)
+    height = _svg_height(svg, name=surface)
+    content += [*lines, InlineSvg(svg, width=plot_width, height=height)]
+    return Card(titles[parent], content=tuple(content), width=width, chrome=chrome, theme=theme)

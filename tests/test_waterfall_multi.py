@@ -3,6 +3,7 @@
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import date
 from itertools import chain
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -12,10 +13,13 @@ import polars as pl
 import pyarrow as pa
 import pytest
 
-from coeftable.cards import GroupedWaterfall
+from coeftable.cards import Badge, Card, GroupedWaterfall
+from coeftable.cards.adornments import CaptionRow, InlineSvg
 from coeftable.cards.chrome import DEFAULT_CHROME
 from coeftable.errors import SpecError
 from coeftable.format import Number
+from coeftable.graph import Breakout, DriverWaterfall, DriverWaterfallGroup
+from coeftable.graph.breakout import Op
 from coeftable.plots import Step, Subtotal, Tooltip, TooltipField, waterfall_multi
 from coeftable.theme import BLUE, DEFAULT, MONO, Theme
 from coeftable.waterfall import Bar, GroupedLayout, layout_waterfall, layout_waterfalls
@@ -428,3 +432,171 @@ def test_refused(surface, data, keywords, message):
 def test_refuses_a_size_without_room(keywords, message):
     with pytest.raises(SpecError, match=f"^waterfall_multi: .*{message}"):
         waterfall_multi(GROUPS, **keywords)
+
+
+type Levels = dict[str, list[float]]
+
+# The children add up until the last period, and multiply until the last period.
+SUMS: Levels = {"p": [100, 110, 120, 132], "a": [60, 66, 70, 75], "b": [40, 44, 50, 53]}
+PRODUCTS: Levels = {"p": [100, 121, 144, 182], "a": [10, 11, 12, 13], "b": [10, 11, 12, 13]}
+TITLES = {"p": "Revenue", "a": "Users", "b": "Price"}
+QUARTERS = ["2026-Q1", "2026-Q2", "2026-Q3", "2026-Q4"]
+MONTHS = [date(2026, month, 1) for month in (1, 2, 3, 4)]
+
+
+def _group(levels: Any, periods: Sequence[Any], op: Op | None = None, **options: Any) -> Card:
+    options = {"x": range(4), "fmt": FMT} | options
+    breakout = Breakout("k", "by k", op, ("a", "b"))
+    return DriverWaterfallGroup(levels, TITLES, "p", breakout, periods=periods, **options)
+
+
+def _plot(card: Card) -> str:
+    (plot,) = (item for item in card.content if isinstance(item, InlineSvg))
+    return plot.svg
+
+
+def _badges(card: Card) -> list[str]:
+    return [item.text for item in card.content if isinstance(item, Badge)]
+
+
+def _captions(card: Card) -> list[str]:
+    return [item.text for item in card.content if isinstance(item, CaptionRow)]
+
+
+def _rows_frame(levels: Levels, periods: Any) -> dict[str, list[Any]]:
+    cells = [(q, node, v) for node in levels for q, v in zip(periods, levels[node], strict=True)]
+    period, metric, value = zip(*cells, strict=True)
+    return {"when": [*period], "metric": [*metric], "value": [*value]}
+
+
+@pytest.mark.parametrize("units", ["percent", "absolute"])
+@pytest.mark.parametrize(
+    ("levels", "given", "op"),
+    [(SUMS, "+", "+"), (SUMS, None, "+"), (PRODUCTS, "x", "x"), (PRODUCTS, None, "x")],
+    ids=["sum", "sum-inferred", "product", "product-inferred"],
+)
+def test_pairs_match_single_driver_waterfalls(levels, given, op, units):
+    pairs = [(0, 2), (2, 3), (0, 3)]
+    options: dict[str, Any] = {"units": units, "tooltip": Tooltip(), "subtotals": {"Mid": "a"}}
+    card = _group(levels, pairs, given, **options)
+    badges = _badges(card)[:1]
+    for trace, (first, last) in zip(_traces(_plot(card)), pairs, strict=True):
+        window = {node: values[first : last + 1] for node, values in levels.items()}
+        breakout = Breakout("k", "by k", op, ("a", "b"))
+        x = range(first, last + 1)
+        alone = DriverWaterfall(window, TITLES, "p", breakout, FMT, x, **options)
+        (expected,) = _traces(_plot(alone))
+        shown, wanted = (
+            [{k: v for k, v in point.items() if k not in ("x", "px")} for point in one["points"]]
+            for one in (trace, expected)
+        )
+        assert shown == wanted
+        badges += [f"{trace['label']}: {text}" for text in _badges(alone)[1:]]
+    # Only the pairs that end in the last period have a gap: a residual, or a badge.
+    assert _badges(card) == badges
+    assert len(badges) == (1 if op == "+" else 3)
+
+
+def test_operator_is_inferred_once():
+    # In the first two periods the children both add and multiply to the parent.
+    levels = {"p": [4, 4.5, 12, 20], "a": [2, 3, 4, 5], "b": [2, 1.5, 3, 4]}
+    window = {node: values[:2] for node, values in levels.items()}
+    breakout = Breakout("k", "by k", None, ("a", "b"))
+    alone = DriverWaterfall(window, TITLES, "p", breakout, FMT, (0, 1))
+    assert _badges(alone) == ["+ slice"]
+    card = _group(levels, [(0, 1), (1, 3)], tooltip=Tooltip())
+    assert _badges(card) == ["× decomposition"]
+    # Equal parts of the log change: ln(3 / 2) and ln(1.5 / 2) of ln(4.5 / 4), times 12.5.
+    points = _traces(_plot(card))[0]["points"]
+    assert [point["value_text"] for point in points] == ["+43.0", "-30.5", "+12.5"]
+
+
+@pytest.mark.parametrize(
+    ("frame", "column", "named", "texts"),
+    [
+        (pl.DataFrame, QUARTERS, QUARTERS, QUARTERS),
+        (pd.DataFrame, pd.to_datetime(MONTHS), MONTHS, [*map(str, MONTHS)]),
+        (pl.DataFrame, MONTHS, pd.to_datetime(MONTHS), [*map(str, MONTHS)]),
+        (pd.DataFrame, pd.to_datetime(MONTHS), pd.to_datetime(MONTHS).values, [*map(str, MONTHS)]),
+    ],
+    ids=["text", "date-of-timestamp", "timestamp-of-date", "numpy"],
+)
+def test_periods_from_a_dataframe(frame, column, named, texts):
+    pairs = [(named[0], named[1]), (named[1], named[3])]
+    options: dict[str, Any] = {"x": "when", "metric": "metric", "value": "value"}
+    card = _group(frame(_rows_frame(SUMS, column)), pairs, **options)
+    q1, q2, _, q4 = texts
+    assert _captions(card) == [
+        f"{q1} → {q2}: 100.0 → 110.0 (+10.0%)",
+        f"{q2} → {q4}: 110.0 → 132.0 (+20.0%)",
+    ]
+    by_hand = _group(SUMS, [(0, 1), (1, 3)], period_label=lambda at: texts[int(at)])
+    assert card.as_raw_html() == by_hand.as_raw_html()
+
+
+def test_captions_are_the_legend():
+    pairs = [(0, 1), (1, 3)]
+    label = "January 2026"
+    card = _group(
+        SUMS,
+        pairs,
+        period_label=lambda _: label,
+        series_colors={(1, 3): "#123456"},
+        level_fmt={"p": Number(prefix="$", decimals=0)},
+        tooltip=Tooltip(),
+    )
+    lines = [item for item in card.content if isinstance(item, CaptionRow)]
+    assert [line.dash for line in lines] == ["solid", "solid"]
+    assert lines[1].color == "#123456"
+    assert lines[1].text == f"{label} → {label}: $110 → $132 (+20.0%)"
+    traces = _traces(_plot(card))
+    assert [trace["color"] for trace in traces] == [line.color for line in lines]
+    assert [trace["label"] for trace in traces] == [f"{label} → {label}"] * 2
+    assert not [text for text in _texts(_plot(card)) if label in text]
+    assert "Own change" in dict(traces[0]["points"][0]["extras"])
+
+
+def test_long_captions_wrap_instead_of_losing_their_numbers():
+    card = _group(SUMS, [(0, 1), (1, 3)], width=320, period_label=lambda _: "week of 1 January")
+    name, numbers = "week of 1 January → week of 1 January:", "100.0 → 110.0 (+10.0%)"
+    assert _captions(card)[:2] == [name, numbers]
+
+
+@pytest.mark.parametrize(
+    ("periods", "options", "message"),
+    [
+        ([(0, 1)], {}, "periods needs at least two .* pairs"),
+        ((0, 1), {}, r"periods\[0\] must be a \(start, end\) pair, got 0"),
+        (["01", "12"], {}, r"periods\[0\] must be a \(start, end\) pair, got '01'"),
+        ("0123", {}, "periods must be a sequence"),
+        ([(0, 1), (3, 1)], {}, r"periods\[1\] .*3.* must come before .*1"),
+        ([(0, 1), (2, 2)], {}, r"periods\[1\] .*2.* must come before .*2"),
+        ([(0, 1), (1, 9)], {}, r"periods\[1\] names 9.*the periods are \[0.0, 1.0, 2.0, 3.0\]"),
+        ([(0, 1), (1, [2])], {}, r"periods\[1\] names \[2\]"),
+        ([(0, 1), (1, 2), (0, 1.0)], {}, r"periods\[2\] repeats periods\[0\]"),
+        ([(0, 1), (1, 2)], {"units": "level"}, r"units must be one of \('percent', 'absolute'\)"),
+        ([(0, 1), (1, 2)], {"series_colors": ["red"]}, "series_colors must be a mapping"),
+        ([(0, 1), (1, 2)], {"subtotals": {"S": "b"}}, r"subtotals\['S'\] follows the last"),
+        ([(0, 1), (1, 2)], {"orientation": "diagonal"}, "orientation"),
+        ([(0, 1), (1, 2)], {"x": (0, 1)}, "x must have at least 3"),
+        ([(0, 1), (1, 2)], {"width": 90}, "too narrow"),
+        (
+            [(0, 1), (1, 2)],
+            {"tooltip": Tooltip(fields=[TooltipField("note")])},
+            "tooltip cannot have fields$",
+        ),
+    ],
+)
+def test_pairs_refused(periods, options, message):
+    with pytest.raises(SpecError, match=f"^DriverWaterfallGroup.*{message}"):
+        _group(SUMS, _unchecked(periods), **options)
+
+
+def test_refusals_name_the_pair_and_the_dates():
+    zero = {"p": [100, 121, 0, 169], "a": [10, 11, 12, 13], "b": [10, 11, 0, 13]}
+    with pytest.raises(SpecError, match=r"^DriverWaterfallGroup: pair \(1, 3\): "):
+        _group(zero, [(0, 1), (1, 3)], "x")
+    frame = pd.DataFrame(_rows_frame(SUMS, pd.to_datetime(MONTHS)))
+    columns: dict[str, Any] = {"x": "when", "metric": "metric", "value": "value"}
+    with pytest.raises(SpecError, match=r"names '2026-01-01'.*\[datetime.date\(2026, 1, 1\), "):
+        _group(frame, [("2026-01-01", MONTHS[1]), (MONTHS[1], MONTHS[2])], **columns)
