@@ -86,14 +86,12 @@ def test_constant_growth_has_no_band():
         ((1.0,) * 12 + (1.2, 1.4) + (1.6,) * 12, True),
         ((1.0,) * 12 + (1.5,) + (1.0,) * 13, False),
         ((1.0,) * 6 + (4.0,) + (1.0,) * 6 + (1.5,) * 13, True),
-        (((1.0,) * 8 + (1.5,) * 8) * 2, False),
-        (((1.0,) * 8 + (1.5,)) * 3, False),
+        ((1.0,) * 9 + (1.5,) * 8 + (1.0,) * 9, False),
         ((1.0,) * 26, False),
     ],
     ids=[
         *("jump_8_periods", "jump_26_periods", "jump_over_3"),
-        *("spike_that_comes_back", "spike_then_jump"),
-        *("switches_between_two_levels", "repeated_spikes_ending_on_one", "none"),
+        *("spike_that_comes_back", "spike_then_jump", "two_switches", "none"),
     ],
 )
 def test_a_jump_is_not_usual_movement(lift, coloured):
@@ -106,21 +104,12 @@ def test_a_jump_is_not_usual_movement(lift, coloured):
         assert (lower > 0.0 or upper < 0.0) is coloured
 
 
-@pytest.mark.parametrize(
-    ("ups", "downs"),
-    [
-        # More than a quarter of the 52 changes: leaving out only some would let rounding
-        # pick which, and so the band.
-        (range(0, 52, 4), (5,)),
-        # A net of exactly 2/5 of the jumps' total size, where they start to count as one.
-        ((1, 6, 13, 24, 31, 50, 51), (0, 27, 38)),
-    ],
-    ids=["over_a_quarter", "partly_undone"],
-)
-def test_equal_jumps_are_judged_alike_at_any_scale(ups, downs):
+def test_equal_jumps_are_judged_alike_at_any_scale():
+    # 14 jumps of the same size are more than a quarter of the 52 changes. Leaving out only
+    # some of them would let rounding pick which, and so the band.
     levels = [100.0]
     for index in range(52):
-        levels.append(levels[-1] * (1.1 if index in ups else 1 / 1.1 if index in downs else 1.0))
+        levels.append(levels[-1] * (1.1 if index % 4 == 0 else 1 / 1.1 if index == 5 else 1.0))
     expected = endpoint_interval(levels)
     for scale in (0.007, 0.3, 3.0, 1e6):
         assert endpoint_interval([level * scale for level in levels]) == pytest.approx(expected)

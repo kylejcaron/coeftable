@@ -1642,21 +1642,19 @@ periods most labels are muted, unless the child moves very steadily, as most do
 in the example above.
 
 A jump that stands clearly apart from the child's other changes does not count
-as usual movement, so a launch that lifts a steady metric shows. This needs some
-history to compare with. With 4 periods or fewer a single jump is muted, and
-with fewer than about 13 so, usually, is a change that builds up over two or
-three periods. Jumps that keep undoing each other do count as usual movement, as
-in a metric that switches between two levels or has a promotion every few weeks.
-A single spike that comes straight back does not.
+as usual movement, so a launch that lifts a steady metric shows. A metric that
+switches between levels is coloured when it ends on a different level from where
+it started. Finding a jump takes some history to compare with. With 4 periods or
+fewer, a single jump is muted. With fewer than about 13, a change that builds up
+over two or three periods is usually muted too.
 
 This band is a rule of thumb, not a confidence interval or a statistical test.
 It makes no allowance for seasonality, and a seasonal swing inside the window
 widens the band. To compare with the same week a year earlier, use a
 [`DriverWaterfall`](#from-a-driver-tree-experimental) of just those two periods.
 It has no usual movement to compare with, so its colours only show which way
-each part moved.
-In a metric that drifts, a real change is often muted over a long window,
-because drift alone could have moved it as far. So:
+each part moved. In a metric that drifts, a real change is often muted over a
+long window, because drift alone could have moved it as far. So:
 
 - **A muted label** means the change does not stand out from the child's usual
   movement, or that no band could be calculated. It does not mean that nothing
