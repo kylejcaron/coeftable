@@ -47,8 +47,9 @@ _APART_LEVEL = 0.05
 _MAX_APART_SHARE = 0.25
 _MIN_USUAL_CHANGES = 3
 # Jumps whose net is at most this share of their total size mostly undo each other.
-# A metric that switches up, down and up again between two levels has a third.
-_MAX_CANCELLING_NET = 0.4
+# A metric that switches up, down and up again between two levels has a third. Just
+# over 2/5, so that rounding never decides for seven equal jumps up and three down.
+_MAX_CANCELLING_NET = 0.4001
 
 # Below this magnitude a positive double is subnormal and has lost most of
 # its precision; a quotient landing here is not trustworthy even though it
