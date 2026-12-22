@@ -1638,13 +1638,21 @@ next. It then checks whether the child bounces around a level, with ups followed
 by downs, or drifts, with each change building on the last. The more it drifts,
 the more the band widens as the window gets longer. A few periods are not enough
 to tell the two apart, so the band is cautious and assumes drift: with 3 or 4
-periods most labels are muted, unless the child moves as steadily as most of
-those in the example above.
+periods most labels are muted, unless the child moves very steadily, as most do
+in the example above.
+
+A jump that stands clearly apart from the child's other changes does not count
+as usual movement, so a launch that lifts a steady metric shows. This needs some
+history to compare with. With 4 periods or fewer a single jump is muted, and
+with fewer than about 13 so, usually, is a change that builds up over two or
+three periods.
 
 This band is a rule of thumb, not a confidence interval or a statistical test.
-It makes no allowance for seasonality, so compare like with like, such as the
-same week a year earlier. In a metric that drifts, a real change is often muted
-over a long window, because drift alone could have moved it as far. So:
+It makes no allowance for seasonality, and a seasonal swing inside the window
+widens the band. To compare with the same week a year earlier, use a
+[`DriverWaterfall`](#from-a-driver-tree-experimental) of just those two periods.
+In a metric that drifts, a real change is often muted over a long window,
+because drift alone could have moved it as far. So:
 
 - **A muted label** means the change does not stand out from the child's usual
   movement, or that no band could be calculated. It does not mean that nothing
