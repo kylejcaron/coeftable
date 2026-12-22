@@ -2310,7 +2310,7 @@ def test_sparkline_multi_overlapping_clip_caps_render_two_colors_not_merged():
         fmt=Number(decimals=1),
     )
     cap_lines = re.findall(r'<line[^>]*stroke-opacity="0.45"[^>]*/>', svg)
-    colors = {re.search(r'stroke="([^"]+)"', line).group(1) for line in cap_lines}  # ty: ignore[unresolved-attribute]
+    colors = {re.search(r'stroke="([^"]+)"', line).group(1) for line in cap_lines}  # ty: ignore[missing-union-attribute]
     assert colors == {"#E69F00", "#56B4E9"}
     # 2 dy offsets per merged span, 1 span per trace here.
     assert len(cap_lines) == 4
@@ -2387,7 +2387,7 @@ def test_sparkline_multi_ribbon_clip_across_two_traces_clips_each_independently(
     assert svg.count("<polygon") == 4
     assert svg.count("<clipPath") == 1  # geometry-only clip id, shared
     cap_lines = re.findall(r'<line[^>]*stroke-opacity="0.45"[^>]*/>', svg)
-    colors = {re.search(r'stroke="([^"]+)"', line).group(1) for line in cap_lines}  # ty: ignore[unresolved-attribute]
+    colors = {re.search(r'stroke="([^"]+)"', line).group(1) for line in cap_lines}  # ty: ignore[missing-union-attribute]
     assert colors == {"#E69F00", "#56B4E9"}
 
 
@@ -2445,8 +2445,8 @@ def test_sparkline_axis_legend_grows_height_by_the_reserved_offset():
         theme=DEFAULT,
         legend=[("control", "#111111")],
     )
-    plain_height = int(re.search(r'height="(\d+)"', plain).group(1))  # ty: ignore[unresolved-attribute]
-    legend_height = int(re.search(r'height="(\d+)"', with_legend).group(1))  # ty: ignore[unresolved-attribute]
+    plain_height = int(re.search(r'height="(\d+)"', plain).group(1))  # ty: ignore[missing-union-attribute]
+    legend_height = int(re.search(r'height="(\d+)"', with_legend).group(1))  # ty: ignore[missing-union-attribute]
     assert legend_height == plain_height + _LEGEND_OFFSET
 
 
@@ -2470,7 +2470,7 @@ def test_sparkline_axis_legend_ellipsizes_a_long_label_instead_of_overflowing():
         theme=DEFAULT,
         legend=[("A" * 60, "#111111")],
     )
-    text = re.search(r"<text[^>]*>([^<]*)</text>", svg).group(1)  # ty: ignore[unresolved-attribute]
+    text = re.search(r"<text[^>]*>([^<]*)</text>", svg).group(1)  # ty: ignore[missing-union-attribute]
     assert text != "A" * 60
     assert text.endswith("\u2026")
 
@@ -2519,8 +2519,8 @@ def test_sparkline_axis_legend_composes_with_the_temporal_two_tier_super_row():
     assert 'fill="#E69F00"' in with_legend
     # Total height grows by exactly the legend offset on top of the
     # already-offset two-tier canvas.
-    plain_height = int(re.search(r'height="(\d+)"', plain).group(1))  # ty: ignore[unresolved-attribute]
-    legend_height = int(re.search(r'height="(\d+)"', with_legend).group(1))  # ty: ignore[unresolved-attribute]
+    plain_height = int(re.search(r'height="(\d+)"', plain).group(1))  # ty: ignore[missing-union-attribute]
+    legend_height = int(re.search(r'height="(\d+)"', with_legend).group(1))  # ty: ignore[missing-union-attribute]
     assert legend_height == plain_height + int(_LEGEND_OFFSET)
     # Tick positions are unaffected by the wrap -- same translate-only <g>.
     tick_re = re.compile(r'<line x1="([-\d.]+)" y1="4.00" x2="[-\d.]+" y2="7.00"')
