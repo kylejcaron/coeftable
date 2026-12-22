@@ -86,6 +86,7 @@ from coeftable.graph.timeline import (
 from coeftable.graph.topology import check_acyclic, is_acyclic
 from coeftable.svg import _clip_label
 from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
+from coeftable.waterfall import _residual_shows
 
 _DIRECTIONS: tuple[Direction, ...] = ("higher_is_better", "lower_is_better", "neutral")
 
@@ -201,6 +202,7 @@ class _Residual:
     id: str
     parent: str
     values: tuple[float, ...]
+    contribution: float
     subtitle: str
 
 
@@ -554,9 +556,10 @@ def _identity_check(
 ) -> tuple[float, bool]:
     """Return a decomposition's identity gap and whether the identity holds.
 
-    The one place the `RESIDUAL_WARN` rule lives: the gap badge, the injected residual
-    and implied-identity scaling all key off this same combined gap, so a mismatch large
-    enough to change the scaling always surfaces a badge or residual too. Never raises
+    The one place the `RESIDUAL_WARN` rule lives: the gap badge and implied-identity
+    scaling key off this same combined gap, so a mismatch large enough to change the
+    scaling always surfaces a badge too. An additive breakout past it always gets a
+    residual; `_additive_residual` also adds one for a smaller gap that shows. Never raises
     on a large gap; `_checked_gap` adds the `RESIDUAL_FAIL` refusal.
     """
     gap = combined_identity_gap(parent_series, children_series, op)
@@ -587,12 +590,44 @@ def _checked_gap(
     return gap, identity_holds, badge
 
 
+def _additive_residual(
+    parent_series: Sequence[float],
+    children_series: Sequence[Sequence[float]],
+    fmt: Format,
+    *,
+    identity_holds: bool,
+) -> tuple[tuple[float, ...], float] | None:
+    """Return an additive breakout's leftover levels and contribution, or None if it has none.
+
+    Past `RESIDUAL_WARN` there is always a residual. Within it, there is one when the
+    parent's change minus its children's contributions would show under `fmt`, by the
+    same arithmetic and rule as `DriverWaterfall`'s "Unattributed" step.
+    """
+    implied = implied_series(children_series, "+")
+    levels = tuple(p - i for p, i in zip(parent_series, implied, strict=True))
+    start = parent_series[0]
+    if not identity_holds:
+        return levels, (levels[-1] - levels[0]) / start * 100.0
+    change = (parent_series[-1] - start) / start * 100.0
+    contributions = _breakout_contributions(
+        "+",
+        start,
+        change,
+        [series[0] for series in children_series],
+        [series[-1] for series in children_series],
+        identity_holds=True,
+    )
+    gap = change - math.fsum(contributions)
+    return (levels, gap) if _residual_shows(fmt, gap, (change, *contributions)) else None
+
+
 def _apply_breakout_honesty(
     parent: str,
     breakout: Breakout,
     node_series: dict[str, tuple[float, ...]],
     node_role: dict[str, Role],
     titles: Mapping[str, str],
+    fmt: Format,
     seen_nodes: set[str],
     outcome: _HonestyOutcome,
     resid_ids: dict[str, tuple[str, str]],
@@ -605,14 +640,17 @@ def _apply_breakout_honesty(
     )
     if badge is not None:
         outcome.gap_badges.setdefault(parent, []).append(badge)
-    elif not identity_holds:
-        implied = implied_series(children_series, "+")
+    residual = (
+        _additive_residual(parent_series, children_series, fmt, identity_holds=identity_holds)
+        if _resolved_op(breakout) == "+"
+        else None
+    )
+    if residual is not None:
         resid_id = f"resid_{parent}_{breakout.key}"
         _reserve_residual_id(resid_id, (parent, breakout.key), seen_nodes, resid_ids)
-        resid_values = tuple(p - i for p, i in zip(parent_series, implied, strict=True))
         subtitle = f"identity residual ({gap:.0%} of {titles[parent]})"
         outcome.residuals[(parent, breakout.key)] = _Residual(
-            resid_id, parent, resid_values, subtitle
+            resid_id, parent, *residual, subtitle
         )
 
     non_muted = [
@@ -644,13 +682,22 @@ def _apply_honesty(
     node_series: dict[str, tuple[float, ...]],
     node_role: dict[str, Role],
     titles: Mapping[str, str],
+    fmt: Format,
 ) -> _HonestyOutcome:
     outcome = _HonestyOutcome()
     resid_ids: dict[str, tuple[str, str]] = {}
     for parent in topology.parents:
         for breakout in topology.breakout_map[parent]:
             _apply_breakout_honesty(
-                parent, breakout, node_series, node_role, titles, topology.seen, outcome, resid_ids
+                parent,
+                breakout,
+                node_series,
+                node_role,
+                titles,
+                fmt,
+                topology.seen,
+                outcome,
+                resid_ids,
             )
     return outcome
 
@@ -813,9 +860,7 @@ def _compute_contributions(
                 contribution_by_edge[(parent, child)] = share
             resid = residuals.get((parent, breakout.key))
             if resid is not None:
-                contribution_by_edge[(parent, resid.id)] = (
-                    (resid.values[-1] - resid.values[0]) / parent_series[0] * 100.0
-                )
+                contribution_by_edge[(parent, resid.id)] = resid.contribution
     return contribution_by_edge
 
 
@@ -1283,10 +1328,13 @@ def DriverTree(
     strip even with no events.
 
     Every decomposition is checked against ``coeftable.graph.honesty``'s
-    identity-gap thresholds: additive shortfalls above ``RESIDUAL_WARN`` get
-    an injected ``"Unattributed"`` residual card, multiplicative shortfalls
-    are reported on a badge instead (a ratio gap has no subtraction fix), and
-    anything above ``RESIDUAL_FAIL`` refuses to build. Every edge label's
+    identity-gap thresholds. An additive breakout gets an injected
+    ``"Unattributed"`` residual card when it misses the parent's level by more
+    than ``RESIDUAL_WARN``, or when its children's contributions miss the
+    parent's change by an amount that does not read as zero under ``fmt``.
+    Multiplicative shortfalls above ``RESIDUAL_WARN`` are reported on a badge
+    instead (a ratio gap has no subtraction fix), and anything above
+    ``RESIDUAL_FAIL`` refuses to build. Every edge label's
     role comes from the *child's own* change, never from the raw contribution
     sign. The change is compared with a band of twice the standard deviation
     of the child's period-to-period log changes. When the band includes no
@@ -1356,7 +1404,7 @@ def DriverTree(
 
     rep = _build_rep_mapping(topology)
     node_role = _compute_node_roles(topology.node_order, node_series, direction)
-    outcome = _apply_honesty(topology, node_series, node_role, titles)
+    outcome = _apply_honesty(topology, node_series, node_role, titles, fmt)
     residual_by_id = _register_residuals(topology, outcome, node_series, node_role)
 
     contribution_by_edge = _compute_contributions(topology, node_series, outcome.residuals)

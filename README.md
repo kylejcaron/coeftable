@@ -974,13 +974,14 @@ a rule of thumb, not a statistical test; [Driver-tree
 reports](#driver-tree-reports-experimental) says what they do and do not mean.
 (With only two
 observations, which `DriverTree` does not accept, a step is coloured by its
-child's own change.) One difference: the tree adds an "Unattributed" card to a
-`+` breakout only when the children miss the parent by more than 0.5% of its
-level, averaged over the periods or at either endpoint, whichever is larger.
-The waterfall adds an "Unattributed" step whenever the gap does not format to
-zero under `fmt`, so for a `+` breakout its total bar equals the observed
+child's own change.) Both add an "Unattributed" part to a `+` breakout whenever
+the children's contributions miss the parent's change by an amount that does
+not format to zero under `fmt`. So the waterfall's total bar equals the observed
 change to within `fmt`'s rounding (a gap that formats to zero draws no
-residual, and the bar is the plain sum of the steps). A `×` breakout never
+residual, and the bar is the plain sum of the steps). One difference: the tree
+also adds the card when the children miss the parent's level by more than 0.5%,
+averaged over the periods or at either endpoint, whichever is larger, even if
+the change adds up. A `×` breakout never
 gets a residual step. Past that 0.5% tolerance it gets the gap badge, as in
 the tree, and the total bar equals the observed change. Within the tolerance
 the total bar is the change the children imply, and each endpoint may miss
@@ -1505,12 +1506,12 @@ need positive levels; a child that reaches zero or below simply gets no ribbon
 on its sparkline and claims no direction, exactly as an injected residual does,
 rather than refusing the whole tree.
 
-Each decomposition is checked against its own arithmetic: a parent that
-should equal the sum or product of its children but falls short gets an
-injected `"Unattributed"` residual card (additive shortfalls) or a reported
-gap badge (multiplicative shortfalls, which have no subtraction fix), and a
-decomposition explaining under 80% of its parent refuses to build rather than
-render a misleading tree.
+Each decomposition is checked against its own arithmetic. A `+` breakout gets
+an injected `"Unattributed"` residual card when its children's contributions
+miss the parent's change by an amount that shows under `fmt`, or when they miss
+the parent's level by more than 0.5%. A `×` breakout more than 0.5% off gets a
+gap badge instead, since it has no subtraction fix. A decomposition explaining
+under 80% of its parent refuses to build rather than render a misleading tree.
 
 Each wire's label is coloured by comparing its own child's change across the
 window with how much that child usually moves from one period to the next. The

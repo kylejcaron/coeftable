@@ -24,6 +24,8 @@ _ORDERS = ("given", "magnitude")
 # Bars drawn up from the axis base rather than from the previous bar's end.
 _BASED: frozenset[BarKind] = frozenset({"subtotal", "total", "level_start", "level_end"})
 _DEFAULT_FORMAT = Number()
+# A gap below this share of the largest change is float rounding, not a residual.
+_ROUNDING_SHARE = 1e-9
 
 
 def _finite(value: object, *, name: str) -> float:
@@ -53,6 +55,17 @@ def _formats_as_zero(fmt: Format, value: float) -> bool:
     """Whether `value` reads as zero under `fmt`; a signed format's ``+`` does not count."""
     zero = _formatted(fmt, 0.0).removeprefix("+")
     return _formatted(fmt, abs(value)).removeprefix("+") == zero
+
+
+def _residual_shows(fmt: Format, gap: float, changes: Iterable[float]) -> bool:
+    """Whether the `gap` left between an observed total and its steps earns a residual.
+
+    It does unless it reads as zero under `fmt`. `changes` are the total and steps it
+    came from; a gap far below the largest of them is float rounding, which a format
+    without fixed decimals would otherwise write out.
+    """
+    noise = _ROUNDING_SHARE * max(map(abs, changes))
+    return abs(gap) > noise and not _formats_as_zero(fmt, gap)
 
 
 def _require_label(value: object, *, name: str) -> None:
@@ -582,9 +595,11 @@ def layout_waterfall(
         if not isinstance(observed_total, Real):
             # Per-draw observed totals are the total's draws even when the gap is hidden.
             final_draws = observed
-        steps_sum = _sum(part.draws for part in sequence if isinstance(part, _Part))
+        steps = [part for part in sequence if isinstance(part, _Part)]
+        steps_sum = _sum(part.draws for part in steps)
         gap = tuple(o - s for o, s in zip(observed, steps_sum, strict=True))
-        if not _formats_as_zero(fmt, fmean(gap)):
+        changes = (fmean(observed), *(part.value for part in steps))
+        if _residual_shows(fmt, fmean(gap), changes):
             sequence.append(
                 _Part(
                     kind="residual",
