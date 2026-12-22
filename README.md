@@ -1285,21 +1285,33 @@ from coeftable.graph.timeline import TimelineEvent
 # `unpivot` turns one column per metric into one row per week and metric.
 levels = pl.DataFrame({
     "week": [date(2026, 3, 2), date(2026, 3, 9), date(2026, 3, 16), date(2026, 3, 23)],
-    "revenue": [1000.0, 1071.0, 1144.0, 1219.0],
-    "users": [100.0, 105.0, 110.0, 115.0],
-    "aov": [10.0, 10.2, 10.4, 10.6],
-    "us": [600.0, 640.0, 680.0, 720.0],
-    "eu": [400.0, 431.0, 464.0, 499.0],
+    "revenue": [120_000.0, 122_348.0, 124_890.0, 127_348.0],
+    "sessions": [50_000.0, 50_600.0, 51_300.0, 52_000.0],
+    "conversion": [0.0300, 0.0303, 0.0307, 0.0310],
+    "aov": [80.0, 79.8, 79.3, 79.0],
+    "us": [72_000.0, 73_400.0, 74_900.0, 76_400.0],
+    "eu": [30_000.0, 30_500.0, 31_200.0, 31_900.0],
+    "apac": [18_000.0, 18_448.0, 18_790.0, 19_048.0],
 }).unpivot(index="week", variable_name="metric", value_name="level")
-titles = {"revenue": "Revenue", "users": "Users", "aov": "AOV", "us": "US", "eu": "EU"}
+titles = {
+    "revenue": "Revenue",
+    "sessions": "Sessions",
+    "conversion": "Conversion rate",
+    "aov": "Avg order value",
+    "us": "US",
+    "eu": "EU",
+    "apac": "APAC",
+}
 breakouts = {
     "revenue": (
-        Breakout(key="drivers", label="by drivers", op="x", children=("users", "aov")),
-        Breakout(key="region", label="by region", op="+", children=("us", "eu")),
+        Breakout(
+            key="drivers", label="by drivers", op="x", children=("sessions", "conversion", "aov")
+        ),
+        Breakout(key="region", label="by region", op="+", children=("us", "eu", "apac")),
     )
 }
 # `at` is a position counted from zero, so 1 is the second week.
-events = (TimelineEvent(at=1, label="Launch", color="#4C72B0", affects=("revenue", "users")),)
+events = (TimelineEvent(at=1, label="Launch", color="#4C72B0", affects=("revenue", "sessions")),)
 
 report = DriverTree(
     levels,
@@ -1310,10 +1322,22 @@ report = DriverTree(
     metric="metric",
     value="level",
     events=events,
-    level_fmt=ct.Number(decimals=1),
+    level_fmt={
+        "revenue": ct.Number(decimals=0, prefix="$"),
+        "sessions": ct.Number(decimals=0),
+        "conversion": ct.Percent(decimals=1, signed=False, scale=100.0),  # 0.031 is 3.1%
+        "aov": ct.Number(decimals=2, prefix="$"),
+    },
 )
 html = report.as_raw_html()
 ```
+
+`level_fmt` formats each card's latest level, in the large number and at the
+end of the sparkline. Pass one format for every card, or a mapping of node id
+to format as above. Without one, a node like `us` gets a plain number with one
+decimal, or with three significant digits when all its levels are below 1, so
+0.031 reads `0.0310`. `DriverWaterfall` takes the same mapping and uses its
+parent's format.
 
 Every node id in `series` and `titles` is derived from `breakouts`: each key
 is a parent, and each `Breakout` names one decomposition of it (an `op="x"`

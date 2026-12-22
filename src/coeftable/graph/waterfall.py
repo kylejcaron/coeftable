@@ -25,7 +25,7 @@ from coeftable.cards import DEFAULT_CHROME, Adornment, Badge, Card, CardChrome, 
 from coeftable.cards.adornments import InlineSvg
 from coeftable.cards.regions import _svg_height
 from coeftable.errors import SpecError
-from coeftable.format import Format, Number, Percent, _formatted
+from coeftable.format import Format, Percent, _formatted
 from coeftable.graph.breakout import Breakout, Op
 from coeftable.graph.driver_tree import (
     _DIRECTIONS,
@@ -33,9 +33,11 @@ from coeftable.graph.driver_tree import (
     _build_breakout_map,
     _build_topology,
     _canonical,
+    _check_level_fmt,
     _checked_gap,
     _collect_node_series,
     _compute_node_roles,
+    _level_format,
     _non_empty_str,
     _operator_badge_text,
     _own_change_subtitle,
@@ -57,7 +59,6 @@ _UNITS: tuple[Units, ...] = ("percent", "absolute", "level")
 _RESIDUAL_LABEL = "Unattributed"
 # The headline and each child's own change, as in the mockups and `DriverTree`'s cards.
 _CHANGE_FORMAT = Percent(decimals=1)
-_LEVEL_FORMAT = Number(decimals=1)
 _NO_SUBTOTALS: Mapping[str, str] = MappingProxyType({})
 
 
@@ -81,7 +82,7 @@ class _Bridge:
     own_changes
         Each child's own percent change, or None where its start is not positive.
     parent_levels
-        The parent's first and last level.
+        The parent's level in every period.
     parent_role
         The role of the parent's own change.
     periods
@@ -94,7 +95,7 @@ class _Bridge:
     op: Op
     gap_badge: str | None
     own_changes: tuple[str | None, ...]
-    parent_levels: tuple[float, float]
+    parent_levels: tuple[float, ...]
     parent_role: Role
     periods: tuple[str, str]
 
@@ -282,7 +283,6 @@ def _bridge(
     )
     if op == "x":
         _check_multiplicative_parent(parent_series)
-    first, last = parent_series[0], parent_series[-1]
     # `_checked_gap` has refused a zero parent level, so the observed start divides safely.
     draws = (
         {node: ((values[0],), (values[-1],)) for node, values in node_series.items()}
@@ -320,13 +320,13 @@ def _bridge(
     return _Bridge(
         entries=tuple(entries),
         observed_total=observed_total,
-        start=Level(periods[0], first, periods[1]) if units == "level" else None,
+        start=Level(periods[0], parent_series[0], periods[1]) if units == "level" else None,
         op=op,
         gap_badge=gap_badge,
         own_changes=tuple(
             _own_change_subtitle(values, _CHANGE_FORMAT) for values in children_series
         ),
-        parent_levels=(first, last),
+        parent_levels=parent_series,
         parent_role=roles[parent],
         periods=periods,
     )
@@ -374,8 +374,7 @@ def _validate_inputs(
             "DriverWaterfall.samples give their own intervals; they cannot be combined "
             "with intervals or total_interval"
         )
-    if not callable(level_fmt):
-        raise SpecError("DriverWaterfall.level_fmt must be callable")
+    _check_level_fmt(level_fmt, name="DriverWaterfall.level_fmt")
     if direction not in _DIRECTIONS:
         raise SpecError("DriverWaterfall.direction must be valid")
     if not callable(period_label):
@@ -436,7 +435,7 @@ def DriverWaterfall(  # noqa: PLR0913
     draw: str | tuple[str, ...] | None = None,
     ci: float = 0.90,
     ci_label: str | None = None,
-    level_fmt: Format = _LEVEL_FORMAT,
+    level_fmt: Format | Mapping[str, Format] | None = None,
     total_label: str = "Total change",
     direction: Direction = "higher_is_better",
     period_label: Callable[[Any], str] = default_period_label,
@@ -529,7 +528,12 @@ def DriverWaterfall(  # noqa: PLR0913
         The column, or tuple of columns, that identifies a draw in a `samples` dataframe,
         e.g. ``("chain", "draw")``. Required with one.
     level_fmt
-        Formats the parent's two levels in the subtitle.
+        Formats the parent's two levels in the subtitle: one format, or `DriverTree`'s
+        mapping of node id to format, of which only the parent's is used. Ids outside this
+        breakout are ignored, so a mapping made for a whole tree can be passed unchanged.
+        With None, or a parent left out of the mapping, it is chosen from the parent's
+        levels as in `DriverTree`: one decimal, or three significant digits when every
+        level is below 1 in size.
     direction
         Which sign of change is favorable.
     period_label
@@ -641,7 +645,7 @@ def DriverWaterfall(  # noqa: PLR0913
         tooltip_values=extras,
     )
 
-    first, last = bridge.parent_levels
+    first, last = bridge.parent_levels[0], bridge.parent_levels[-1]
     content: list[Region | Adornment] = []
     # As `DriverTree` omits a card's own change: a percent change from a non-positive
     # level misleads.
@@ -652,8 +656,9 @@ def DriverWaterfall(  # noqa: PLR0913
     if bridge.gap_badge is not None:
         content.append(Badge(bridge.gap_badge, role="unfavorable"))
     content.append(InlineSvg(svg, width=plot_width, height=_svg_height(svg, name="Waterfall")))
+    parent_fmt = _level_format(level_fmt, parent, bridge.parent_levels)
     levels = " \u2192 ".join(
-        _formatted(level_fmt, value, name="DriverWaterfall.level_fmt") for value in (first, last)
+        _formatted(parent_fmt, value, name="DriverWaterfall.level_fmt") for value in (first, last)
     )
     return Card(
         titles[parent],

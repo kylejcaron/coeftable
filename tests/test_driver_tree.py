@@ -10,6 +10,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -93,7 +94,7 @@ def _noisy_fixture() -> GraphReport:
     return DriverTree(series, titles, breakouts, _FMT, x)
 
 
-def _short_fixture(*, events: tuple[TimelineEvent, ...] = ()) -> GraphReport:
+def _short_fixture(**kwargs: Any) -> GraphReport:
     """Additive split that covers ~92% of its parent (gap ~8%): injects a residual."""
     x = (0.0, 1.0, 2.0)
     titles = {"spend": "Spend", "paid": "Paid", "organic": "Organic"}
@@ -109,7 +110,7 @@ def _short_fixture(*, events: tuple[TimelineEvent, ...] = ()) -> GraphReport:
             Breakout(key="channel", label="by channel", op="+", children=("paid", "organic")),
         )
     }
-    return DriverTree(series, titles, breakouts, _FMT, x, events=events)
+    return DriverTree(series, titles, breakouts, _FMT, x, **kwargs)
 
 
 def _broken_fixture() -> GraphReport:
@@ -1412,24 +1413,107 @@ def test_a_level_trends_endpoint_label_is_not_percent_formatted():
     assert html.count("1,219.0") >= 2
 
 
-def test_a_custom_level_fmt_formats_only_the_trend_not_the_headline():
+@pytest.mark.parametrize(
+    ("level_fmt", "expected"),
+    [
+        (
+            Number(decimals=2),
+            {"spend": "1,081.00", "paid": "645.00", "resid_spend_channel": "91.00"},
+        ),
+        # An unlisted card takes the default; the residual is in its parent's units.
+        (
+            {"spend": Number(decimals=0, prefix="$"), "organic": Number(decimals=3)},
+            {
+                "spend": "$1,081",
+                "paid": "645.0",
+                "organic": "345.000",
+                "resid_spend_channel": "$91",
+            },
+        ),
+    ],
+    ids=["one_format", "mapping"],
+)
+def test_level_fmt_formats_the_large_number_and_the_end_label(level_fmt, expected):
+    report = _short_fixture(level_fmt=level_fmt)
+    for node_id, text in expected.items():
+        metric, trend = _metric_for(report, node_id), _trend_for(report, node_id)
+        assert (metric.fmt(metric.value), trend.fmt(metric.value)) == (text, text)
+
+
+_RATE = (0.030, 0.0303, 0.031)
+
+
+@pytest.mark.parametrize(
+    ("levels", "level_fmt", "text"),
+    [
+        (_RATE, None, "0.0310"),
+        ((0.30, 0.305, 0.31), None, "0.310"),
+        # The largest level decides, wherever it falls: 0.9 needs three decimals, 1.2 one.
+        ((0.9, 0.5, 0.031), None, "0.031"),
+        ((1.2, 1.0, 0.8), None, "0.8"),
+        ((0.0, 0.0, 0.0), None, "0.0"),
+        ((4e-10, 4.1e-10, 4.2e-10), None, "0.00000000"),
+        (_RATE, Number(decimals=1), "0.0"),
+        (_RATE, {"p": Number(decimals=0)}, "0.0310"),
+    ],
+    ids=["0.031", "0.31", "falling", "crosses_1", "zeros", "capped", "explicit", "left_out"],
+)
+def test_a_small_level_gets_enough_decimals_by_default(levels, level_fmt, text):
+    parent = (1000.0, 1040.0, 1081.0)
+    rest = tuple(p - a for p, a in zip(parent, levels, strict=True))
     report = DriverTree(
-        {"root": (2.0, 4.0, 6.0), "child": (2.0, 4.0, 6.0)},
-        {"root": "Root", "child": "Child"},
-        {"root": (Breakout(key="k", label="k", op="+", children=("child",)),)},
+        {"p": parent, "a": levels, "b": rest},
+        {"p": "P", "a": "A", "b": "B"},
+        {"p": (Breakout(key="k", label="k", op="+", children=("a", "b")),)},
         _FMT,
         (0.0, 1.0, 2.0),
-        level_fmt=Number(decimals=3, prefix="$"),
+        level_fmt=level_fmt,
     )
-    trend = _trend_for(report, "root")
-    assert trend.fmt(6.0) == "$6.000"
-    # Inspect the headline's own resolved region rather than searching the
-    # whole document: "6.0" is a substring of "$6.000", so a text search
-    # cannot tell the two formatters apart.
-    metric = _metric_for(report, "root")
-    assert metric.fmt is not trend.fmt
-    assert not metric.fmt(6.0).startswith("$")
-    assert "$6.000" in report.as_raw_html()  # the Trend endpoint takes level_fmt
+    metric, trend = _metric_for(report, "a"), _trend_for(report, "a")
+    assert (metric.fmt(metric.value), trend.fmt(metric.value)) == (text, text)
+
+
+def test_a_residual_takes_the_default_its_parent_gets():
+    # The child covers 92%, leaving 0.00248: 0.00248 by its own size, 0.0025 by its parent's.
+    report = DriverTree(
+        {"p": _RATE, "a": tuple(0.92 * level for level in _RATE)},
+        {"p": "P", "a": "A"},
+        {"p": (Breakout(key="k", label="k", op="+", children=("a",)),)},
+        _FMT,
+        (0.0, 1.0, 2.0),
+    )
+    metric = _metric_for(report, "resid_p_k")
+    assert metric.fmt(metric.value) == "0.0025"
+
+
+@pytest.mark.parametrize(
+    ("level_fmt", "width", "label"),
+    [
+        (Number(decimals=1), 44, "1,081.0"),
+        # Only the residual's label is long, and every card makes room for it.
+        ({"spend": lambda v: "91 a week" if v == 91.0 else "-"}, 53, "91 a week"),
+    ],
+    ids=["short", "long"],
+)
+def test_every_sparkline_leaves_the_same_room_for_the_longest_end_label(level_fmt, width, label):
+    report = _short_fixture(level_fmt=level_fmt)
+    assert {_trend_for(report, node_id).endpoint_width for node_id, _ in report.graph.nodes} == {
+        width
+    }
+    assert f">{label}</text>" in report.as_raw_html()
+
+
+@pytest.mark.parametrize(
+    ("level_fmt", "match"),
+    [
+        ({"spned": Number()}, r"level_fmt.*'spned'.*'spend', 'paid', 'organic'"),
+        ({"paid": "$"}, r"level_fmt\['paid'\] must be callable"),
+    ],
+    ids=["unknown_id", "not_callable"],
+)
+def test_a_level_fmt_mapping_is_checked(level_fmt, match):
+    with pytest.raises(SpecError, match=match):
+        _short_fixture(level_fmt=level_fmt)
 
 
 def test_a_custom_chrome_is_threaded_through_every_card():
