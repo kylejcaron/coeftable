@@ -21,7 +21,7 @@ from coeftable._columns import (
     _require_columns,
     as_frame,
 )
-from coeftable._points import _from_numpy
+from coeftable._points import _from_numpy, is_missing_x
 from coeftable.errors import SpecError
 from coeftable.tooltips import Tooltip, TooltipField, TooltipValues, _field_values
 from coeftable.waterfall import Step, Subtotal
@@ -918,7 +918,47 @@ def level_inputs(
 
 def _midnight_date(value: Any) -> date | None:
     """Return the date of a time at midnight, or None for anything else."""
-    return value.date() if isinstance(value, datetime) and value.time() == time.min else None
+    # pandas NaT is a datetime without a time.
+    if not isinstance(value, datetime) or is_missing_x(value) or value.time() != time.min:
+        return None
+    return value.date()
+
+
+def period_finder(periods: Sequence[Any]) -> Callable[[Any], int | None]:
+    """Return a function that finds a value's position in `periods`, or None.
+
+    A date matches a time at midnight that day, and the reverse.
+    """
+    positions: dict[Any, int] = {period: index for index, period in enumerate(periods)}
+    for index, period in enumerate(periods):
+        positions.setdefault(_midnight_date(period) or period, index)
+
+    def find(value: Any) -> int | None:
+        value = _from_numpy(value)
+        try:
+            found = positions.get(value)
+        except TypeError:
+            return None
+        # A time zone would make this the date in that zone, not in the column's.
+        if found is None and getattr(value, "tzinfo", None) is None:
+            day = _midnight_date(value)
+            found = None if day is None else positions.get(day)
+        return found
+
+    return find
+
+
+def _listed(periods: Sequence[Any]) -> str:
+    """Write out the periods for an error: all of a few, or the first and last of many."""
+    ends = 3
+    few = len(periods) <= 12
+    texts = [
+        repr(_midnight_date(period) or period)
+        for period in (periods if few else (*periods[:ends], *periods[-ends:]))
+    ]
+    if few:
+        return f"[{', '.join(texts)}]"
+    return f"[{', '.join((*texts[:ends], '...', *texts[ends:]))}] ({len(periods)} in all)"
 
 
 def period_pairs(
@@ -929,8 +969,7 @@ def period_pairs(
     Parameters
     ----------
     pairs
-        ``(start, end)`` values of `periods`. A date matches a time at midnight that day,
-        and the reverse.
+        ``(start, end)`` values of `periods`, matched as by `period_finder`.
     periods
         Every period, in order.
     name
@@ -949,24 +988,14 @@ def period_pairs(
     """
     if isinstance(pairs, (str, bytes)) or not isinstance(pairs, Iterable):
         raise SpecError(f"{name} must be a sequence of (start, end) pairs")
-    positions: dict[Any, int] = {period: index for index, period in enumerate(periods)}
-    for index, period in enumerate(periods):
-        positions.setdefault(_midnight_date(period) or period, index)
+    find = period_finder(periods)
 
     def position(value: Any, *, where: str) -> int:
-        plain = _from_numpy(value)
-        try:
-            found = positions.get(plain)
-        except TypeError:
-            found = None
-        # A time zone would make this the date in that zone, not in the column's.
-        if found is None and getattr(plain, "tzinfo", None) is None:
-            day = _midnight_date(plain)
-            found = None if day is None else positions.get(day)
+        found = find(value)
         if found is None:
-            known = [_midnight_date(period) or period for period in periods]
             raise SpecError(
-                f"{where} names {value!r}, which is not a period; the periods are {known}"
+                f"{where} names {value!r}, which is not a period; the periods are "
+                f"{_listed(periods)}"
             )
         return found
 

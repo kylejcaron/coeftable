@@ -17,12 +17,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import combinations
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
 from narwhals.typing import IntoDataFrame
 
-from coeftable._long_frame import level_inputs, period_pairs
+from coeftable._long_frame import level_inputs, period_finder, period_pairs
 from coeftable._waterfall_multi_svg import group_colors, render_waterfalls
 from coeftable._waterfall_svg import _check_frame, render_waterfall
 from coeftable.cards import DEFAULT_CHROME, Adornment, Badge, Card, CardChrome, Metric, Region
@@ -266,13 +267,21 @@ def _resolved(
     parent: str,
     breakout: Breakout,
     x_values: tuple[float, ...],
+    *,
+    advice: str = "",
 ) -> tuple[Breakout, dict[str, tuple[float, ...]]]:
-    """Return the breakout with its operator, and the levels of the parent and its children."""
+    """Return the breakout with its operator, and the levels of the parent and its children.
+
+    `advice` ends the error when the operator cannot be inferred.
+    """
     breakout_map = _build_breakout_map({parent: (breakout,)})
     topology = _build_topology(breakout_map)
     node_series = _collect_node_series(topology, series, titles, x_values)
     if breakout.op is None:
-        breakout_map = _resolve_operators(breakout_map, node_series)
+        try:
+            breakout_map = _resolve_operators(breakout_map, node_series)
+        except SpecError as error:
+            raise SpecError(f"{error}{advice}") from error
     (breakout,) = breakout_map[parent]
     return breakout, node_series
 
@@ -710,6 +719,20 @@ def DriverWaterfall(  # noqa: PLR0913
     )
 
 
+def _pair_colors(
+    series_colors: Mapping[tuple[Any, Any], str] | None, periods: Sequence[Any]
+) -> dict[tuple[int, int], str]:
+    """Return the given colours by the positions of each pair's periods, ignoring other keys."""
+    find = period_finder(periods)
+    colors: dict[tuple[int, int], str] = {}
+    for pair, color in (series_colors or {}).items():
+        if isinstance(pair, tuple) and len(pair) == 2:
+            first, last = find(pair[0]), find(pair[1])
+            if first is not None and last is not None:
+                colors[first, last] = color
+    return colors
+
+
 def _pair_lines(
     name: str, numbers: str, color: str, width: int, chrome: CardChrome
 ) -> list[CaptionRow]:
@@ -784,7 +807,9 @@ def DriverWaterfallGroup(
         Two or more ``(start, end)`` pairs, each in time order. With a dataframe, `start`
         and `end` are values of its period column; a date also matches a timestamp at
         midnight. With a mapping, they are coordinates in `x`. Pairs may overlap or leave
-        periods out.
+        periods out. As in `DriverWaterfall`, a pair that spans three or more periods is
+        checked against the noise between them, so its steps can be marked ``ns``. A pair of
+        neighbouring periods has no noise to check, so only a child that did not change is.
     units
         ``"percent"`` or ``"absolute"``, as for `DriverWaterfall`; each pair is measured
         from its own start.
@@ -796,8 +821,9 @@ def DriverWaterfallGroup(
     subtotals
         Subtotal label to the child it follows.
     series_colors
-        Colours by pair, written as in `periods`. A pair left out takes the theme's series
-        colour for its position, skipping reds and greens.
+        Colours by pair, whose periods are matched as in `periods`. A pair left out takes the
+        theme's series colour for its position, skipping reds and greens; a key that is not
+        one of the pairs is ignored.
     level_fmt, period_label
         As for `DriverWaterfall`; they format each pair's line above the plot.
     tooltip
@@ -860,12 +886,25 @@ def DriverWaterfallGroup(
         default_label=default_period_label,
     )
     x_values, _, _ = _prepare_x(levels.x, name=f"{surface}.x", minimum=3)
-    pairs = period_pairs(
-        periods, x_values if levels.periods is None else levels.periods, name=f"{surface}.periods"
-    )
+    known = x_values if levels.periods is None else levels.periods
+    pairs = period_pairs(periods, known, name=f"{surface}.periods")
     with _naming(surface):
         _check_frame(orientation, height)
-        breakout, node_series = _resolved(levels.series, titles, parent, breakout, x_values)
+        breakout, node_series = _resolved(
+            levels.series,
+            titles,
+            parent,
+            breakout,
+            x_values,
+            advice="; the operator is inferred from every period, not only the pairs'; pass "
+            "Breakout(op=...) to set it",
+        )
+    for one, other in combinations(breakout.children, 2):
+        if titles[one] == titles[other]:
+            raise SpecError(
+                f"{surface}.titles gives {one!r} and {other!r} the same title {titles[one]!r}; "
+                "pairs match children by title, so they need different titles"
+            )
     # Checked here too, so that a refusal does not name one pair.
     _subtotals_after(subtotals, breakout, order=order, max_steps=max_steps, surface=surface)
     bridges: dict[tuple[Any, Any], _Bridge] = {}
@@ -905,8 +944,8 @@ def DriverWaterfallGroup(
         ci_label=None,
         domain=domain,
     )
-    colors = group_colors(layout.names, series_colors, theme)
-    names = tuple(" \u2192 ".join(bridge.periods) for bridge in bridges.values())
+    colors = group_colors([*pairs.values()], _pair_colors(series_colors, known), theme)
+    names = tuple(" \u2192 ".join(map(str, bridge.periods)) for bridge in bridges.values())
     inputs = [_tooltip_inputs(tooltip, (), bridge, breakout) for bridge in bridges.values()]
     plot_width = width - 2 * (chrome.padding + chrome.border_width)
     with _naming(surface):
@@ -927,11 +966,11 @@ def DriverWaterfallGroup(
         Badge(_operator_badge_text(_resolved_op(breakout)), role="neutral")
     ]
     lines: list[CaptionRow] = []
-    # One format for every pair, chosen from all of the parent's levels.
-    parent_fmt = _level_format(level_fmt, parent, node_series[parent])
     for name, color, bridge in zip(names, colors, bridges.values(), strict=True):
         if bridge.gap_badge is not None:
-            content.append(Badge(f"{name}: {bridge.gap_badge}", role="unfavorable"))
+            # The number first: a narrow card cuts off the end.
+            content.append(Badge(f"{bridge.gap_badge} \u00b7 {name}", role="unfavorable"))
+        parent_fmt = _level_format(level_fmt, parent, bridge.parent_levels)
         ends = " \u2192 ".join(
             _formatted(parent_fmt, level, name=f"{surface}.level_fmt")
             for level in (bridge.parent_levels[0], bridge.parent_levels[-1])

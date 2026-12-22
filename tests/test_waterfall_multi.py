@@ -442,6 +442,7 @@ PRODUCTS: Levels = {"p": [100, 121, 144, 182], "a": [10, 11, 12, 13], "b": [10, 
 TITLES = {"p": "Revenue", "a": "Users", "b": "Price"}
 QUARTERS = ["2026-Q1", "2026-Q2", "2026-Q3", "2026-Q4"]
 MONTHS = [date(2026, month, 1) for month in (1, 2, 3, 4)]
+FRAME_COLUMNS: dict[str, Any] = {"x": "when", "metric": "metric", "value": "value"}
 
 
 def _group(levels: Any, periods: Sequence[Any], op: Op | None = None, **options: Any) -> Card:
@@ -491,7 +492,7 @@ def test_pairs_match_single_driver_waterfalls(levels, given, op, units):
             for one in (trace, expected)
         )
         assert shown == wanted
-        badges += [f"{trace['label']}: {text}" for text in _badges(alone)[1:]]
+        badges += [f"{text} · {trace['label']}" for text in _badges(alone)[1:]]
     # Only the pairs that end in the last period have a gap: a residual, or a badge.
     assert _badges(card) == badges
     assert len(badges) == (1 if op == "+" else 3)
@@ -523,8 +524,7 @@ def test_operator_is_inferred_once():
 )
 def test_periods_from_a_dataframe(frame, column, named, texts):
     pairs = [(named[0], named[1]), (named[1], named[3])]
-    options: dict[str, Any] = {"x": "when", "metric": "metric", "value": "value"}
-    card = _group(frame(_rows_frame(SUMS, column)), pairs, **options)
+    card = _group(frame(_rows_frame(SUMS, column)), pairs, **FRAME_COLUMNS)
     q1, q2, _, q4 = texts
     assert _captions(card) == [
         f"{q1} → {q2}: 100.0 → 110.0 (+10.0%)",
@@ -562,6 +562,68 @@ def test_long_captions_wrap_instead_of_losing_their_numbers():
     assert _captions(card)[:2] == [name, numbers]
 
 
+def test_gap_badge_keeps_its_number_on_a_narrow_card():
+    card = _group(
+        PRODUCTS, [(0, 1), (2, 3)], "x", width=320, period_label=lambda _: "September 2026"
+    )
+    assert "k gap 7% · September 2026" in card.as_raw_html()
+
+
+def test_captions_format_each_pair_by_its_own_levels():
+    levels = {
+        "p": [0.03, 0.04, 200, 220],
+        "a": [0.01, 0.02, 100, 110],
+        "b": [0.02, 0.02, 100, 110],
+    }
+    assert _captions(_group(levels, [(0, 1), (2, 3)], "+")) == [
+        "W1 → W2: 0.0300 → 0.0400 (+33.3%)",
+        "W3 → W4: 200.0 → 220.0 (+10.0%)",
+    ]
+
+
+def test_caption_has_no_percent_change_from_a_negative_level():
+    levels = {"p": [-100, -90, 100, 110], "a": [-60, -55, 60, 65], "b": [-40, -35, 40, 45]}
+    assert _captions(_group(levels, [(0, 1), (2, 3)], units="absolute")) == [
+        "W1 → W2: -100.0 → -90.0",
+        "W3 → W4: 100.0 → 110.0 (+10.0%)",
+    ]
+
+
+def test_period_labels_need_not_be_text():
+    card = _group(SUMS, [(0, 1), (1, 3)], period_label=_unchecked(lambda at: 2020 + int(at)))
+    assert _captions(card)[0] == "2020 → 2021: 100.0 → 110.0 (+10.0%)"
+
+
+@pytest.mark.parametrize("dates_in_periods", [True, False])
+def test_series_colors_find_pairs_as_periods_do(dates_in_periods):
+    stamps = pd.to_datetime(MONTHS)
+    named, keys = (MONTHS, stamps) if dates_in_periods else (stamps, MONTHS)
+    card = _group(
+        pd.DataFrame(_rows_frame(SUMS, stamps)),
+        [(named[0], named[1]), (named[1], named[3])],
+        **FRAME_COLUMNS,
+        series_colors={
+            (keys[1], keys[3]): "#123456",
+            (keys[0], keys[3]): "#654321",
+            "an unknown name": "#ABCDEF",
+        },
+    )
+    colors = [item.color for item in card.content if isinstance(item, CaptionRow)]
+    assert colors[1] == "#123456"
+    assert colors[0] not in ("#654321", "#ABCDEF")
+
+
+def test_a_date_is_the_day_in_the_columns_time_zone():
+    local = pd.date_range("2026-01-01", periods=4, freq="D", tz="America/New_York")
+    frame = pd.DataFrame(_rows_frame(SUMS, local))
+    days = [stamp.date() for stamp in local]
+    card = _group(frame, [(days[0], days[1]), (days[1], days[3])], **FRAME_COLUMNS)
+    assert _captions(card)[0].startswith("2026-01-01 → 2026-01-02: ")
+    midnight_elsewhere = pd.Timestamp("2026-01-01", tz="UTC")
+    with pytest.raises(SpecError, match=r"periods\[0\] names .*UTC.*not a period"):
+        _group(frame, [(midnight_elsewhere, days[1]), (days[1], days[3])], **FRAME_COLUMNS)
+
+
 @pytest.mark.parametrize(
     ("periods", "options", "message"),
     [
@@ -597,6 +659,38 @@ def test_refusals_name_the_pair_and_the_dates():
     with pytest.raises(SpecError, match=r"^DriverWaterfallGroup: pair \(1, 3\): "):
         _group(zero, [(0, 1), (1, 3)], "x")
     frame = pd.DataFrame(_rows_frame(SUMS, pd.to_datetime(MONTHS)))
-    columns: dict[str, Any] = {"x": "when", "metric": "metric", "value": "value"}
     with pytest.raises(SpecError, match=r"names '2026-01-01'.*\[datetime.date\(2026, 1, 1\), "):
-        _group(frame, [("2026-01-01", MONTHS[1]), (MONTHS[1], MONTHS[2])], **columns)
+        _group(frame, [("2026-01-01", MONTHS[1]), (MONTHS[1], MONTHS[2])], **FRAME_COLUMNS)
+    months = pd.Series(pd.to_datetime(MONTHS))
+    with pytest.raises(SpecError, match=r"periods\[0\] names NaT, which is not a period"):
+        _group(frame, list(zip(months.shift(), months, strict=True)), **FRAME_COLUMNS)
+
+
+def test_refusal_shortens_a_long_list_of_periods():
+    levels = {"a": range(60, 110), "b": range(40, 90), "p": range(100, 200, 2)}
+    with pytest.raises(SpecError) as refused:
+        _group(levels, [(0, 99), (1, 2)], x=range(50))
+    assert str(refused.value).endswith(
+        "names 99, which is not a period; the periods are "
+        "[0.0, 1.0, 2.0, ..., 47.0, 48.0, 49.0] (50 in all)"
+    )
+
+
+def test_failed_inference_says_how_to_set_the_operator():
+    levels = {"p": [100, 110, 9000, 132], "a": SUMS["a"], "b": SUMS["b"]}
+    with pytest.raises(
+        SpecError, match=r"operator is inferred from every period.*Breakout\(op=\.\.\.\)"
+    ):
+        _group(levels, [(0, 1), (1, 3)])
+    # The single card's message has no such advice.
+    breakout = Breakout("k", "by k", None, ("a", "b"))
+    with pytest.raises(SpecError, match=r"is not a decomposition$"):
+        DriverWaterfall(levels, TITLES, "p", breakout, FMT, range(4))
+
+
+def test_children_need_different_titles():
+    breakout = Breakout("k", "by k", "+", ("a", "b"))
+    titles = TITLES | {"b": "Users"}
+    message = "'a' and 'b' the same title 'Users'.*different titles"
+    with pytest.raises(SpecError, match=rf"^DriverWaterfallGroup\.titles gives {message}"):
+        DriverWaterfallGroup(SUMS, titles, "p", breakout, FMT, range(4), periods=[(0, 1), (1, 3)])
