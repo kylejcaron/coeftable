@@ -85,12 +85,13 @@ def test_constant_growth_has_no_band():
         ((1.0,) * 13 + (1.5,) * 13, True),
         ((1.0,) * 12 + (1.2, 1.4) + (1.6,) * 12, True),
         ((1.0,) * 12 + (1.5,) + (1.0,) * 13, False),
+        ((1.0,) * 6 + (4.0,) + (1.0,) * 6 + (1.5,) * 13, True),
         (((1.0,) * 8 + (1.5,) * 8) * 2, False),
         ((1.0,) * 26, False),
     ],
     ids=[
         *("jump_8_periods", "jump_26_periods", "jump_over_3"),
-        *("spike_that_comes_back", "switches_between_two_levels", "none"),
+        *("spike_that_comes_back", "spike_then_jump", "switches_between_two_levels", "none"),
     ],
 )
 def test_a_jump_is_not_usual_movement(lift, coloured):

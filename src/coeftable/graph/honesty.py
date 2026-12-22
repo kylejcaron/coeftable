@@ -46,7 +46,7 @@ _TRUSTED_CHANGES = 20
 _APART_LEVEL = 0.05
 _MAX_APART_SHARE = 0.25
 _MIN_USUAL_CHANGES = 3
-# Jumps whose net is at most this share of their total size mostly undo each other.
+# Moves whose net is at most this share of their total size mostly undo each other.
 # A metric that switches up, down and up again between two levels has a third. Just
 # over 2/5, so that rounding never decides for seven equal jumps up and three down.
 _MAX_CANCELLING_NET = 0.4001
@@ -245,10 +245,19 @@ def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
             # Of changes equally far out, all or none are left out: rounding orders them.
             and not _is_effectively_constant((distances[index], distances[nearest[size - 1]]))
         ):
-            jumps = [changes[position] for position in nearest[size:]]
-            if abs(math.fsum(jumps)) <= _MAX_CANCELLING_NET * math.fsum(map(abs, jumps)):
-                return frozenset()
-            return frozenset(nearest[size:])
+            apart = frozenset(nearest[size:])
+            # Neighbouring changes are one move, so a spike that comes straight back is
+            # almost none and does not hide a jump elsewhere.
+            moves: list[float] = []
+            for position in sorted(apart):
+                if position - 1 in apart:
+                    moves[-1] += changes[position]
+                else:
+                    moves.append(changes[position])
+            net, size_moved = abs(math.fsum(moves)), math.fsum(map(abs, moves))
+            # The tolerance ignores the rounding left by a spike that comes back exactly.
+            undone = net + _CONSTANT_CHANGE_ABS_TOL <= _MAX_CANCELLING_NET * size_moved
+            return frozenset() if undone else apart
         mean += gap / (size + 1)
         squares = grown
     return frozenset()
