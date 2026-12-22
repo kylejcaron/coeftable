@@ -308,6 +308,30 @@ from dataclasses import replace
 my_theme = replace(BLUE, favorable="#0072B2")
 ```
 
+Colours do not adapt to each other. `surface` is the table background and `band`
+fills alternating rows, so darkening only `surface` leaves the light bands and
+the dark text in place. For a dark table, set them
+together with the colours drawn on top:
+
+```python
+dark = replace(
+    MONO,
+    surface="#1E1E1E",
+    band="#2A2A2A",
+    text="#F0F0F0",
+    muted="#B0B0B0",
+    axis="#B0B0B0",
+    rule="#4A4A4A",
+    favorable="#F0F0F0",
+    unfavorable="#F0F0F0",
+    inconclusive="#7A7A7A",
+    neutral="#B0B0B0",
+)
+```
+
+Tables with several series or gradient dotplots also need a `series_palette` or
+`dotplot_palette` that shows up on the dark background.
+
 Use `with_direction` to mark rows where lower values are favourable (reusing
 the `df` frame from [Quick start](#quick-start)):
 
