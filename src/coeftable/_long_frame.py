@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple, cast
@@ -10,7 +11,7 @@ import narwhals as nw
 from narwhals.typing import IntoDataFrame
 
 from coeftable.errors import SpecError, missing_columns
-from coeftable.format import coerce_numeric
+from coeftable.format import coerce_numeric, is_missing
 from coeftable.tooltips import Tooltip, TooltipValues, _field_values
 from coeftable.waterfall import Step, Subtotal
 
@@ -60,17 +61,22 @@ def _require_columns(frame: nw.DataFrame[Any], names: Iterable[str]) -> None:
 
 
 def _first_missing(column: nw.Series[Any]) -> int | None:
-    """Return the first row where a key column is null or NaN, or None."""
-    absent = column.is_null()
-    if column.dtype.is_float():
-        absent = absent | column.is_nan()
-    return absent.to_list().index(True) if absent.any() else None
+    """Return the first row where a key column is null or NaN, or None.
+
+    The values are checked as well as the null mask, which leaves out NaN and any null
+    held in the categories of a dictionary-encoded column.
+    """
+    cells = zip(column.is_null().to_list(), column.to_list(), strict=True)
+    return next((row for row, (null, key) in enumerate(cells) if null or is_missing(key)), None)
 
 
 def _numbers(frame: nw.DataFrame[Any], column: str, *, name: str) -> list[float | None]:
-    """Read a column as floats, with None for each missing value."""
+    """Read a column as floats, with None for each missing value; refuse true/false."""
+    values = frame.get_column(column).to_list()
+    if any(isinstance(value, bool) for value in values):
+        raise SpecError(f"{name}: column {column!r} must be numeric; found true/false values")
     try:
-        return coerce_numeric(frame.get_column(column).to_list(), subject=f"column {column!r}")
+        return coerce_numeric(values, subject=f"column {column!r}")
     except TypeError as error:
         raise SpecError(f"{name}: {error}") from error
 
@@ -190,7 +196,13 @@ def _value_steps(
                     f"{name}: step {step!r} has only one end of its interval; "
                     "supply both ends or neither"
                 )
-        steps.append(Step(step, change, interval=ends))
+        try:
+            steps.append(Step(step, change, interval=ends))
+        except SpecError as error:
+            source = (
+                f"interval columns {interval}" if math.isfinite(change) else f"column {value!r}"
+            )
+            raise SpecError(f"{name}: {error}; check {source}") from error
     return steps
 
 
@@ -222,7 +234,10 @@ def _draw_steps(
         )
     rows = zip(labels, ids, cast(list[float], values), strict=True)
     draws = aligned_draws(rows, name=name, what="step")
-    return [Step(step, samples=values) for step, values in draws.items()]
+    try:
+        return [Step(step, samples=values) for step, values in draws.items()]
+    except SpecError as error:
+        raise SpecError(f"{name}: {error}; check column {samples!r}") from error
 
 
 def _with_subtotals(
@@ -236,7 +251,10 @@ def _with_subtotals(
                 f"{name}: subtotals[{label!r}] names {step!r}, which is not a step; "
                 f"the steps are {list(after)}"
             )
-        after[step].append(Subtotal(label))
+        try:
+            after[step].append(Subtotal(label))
+        except SpecError as error:
+            raise SpecError(f"{name}: {error}") from error
     return [entry for step in steps for entry in (step, *after[step.label])]
 
 

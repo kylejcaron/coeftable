@@ -206,7 +206,25 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
             BY_DRAW,
             r"Traffic.*missing.*'id'",
         ),
+        (
+            pa.table(ROWS | {"driver": pa.array([1.0, float("nan"), 3.0]).dictionary_encode()}),
+            BY_VALUE,
+            r"label.*missing",
+        ),
+        (
+            pa.table(
+                {
+                    "driver": ["Traffic", "Traffic"],
+                    "id": pa.array(["a", None]).dictionary_encode("encode"),
+                    "value": [4.8, 5.5],
+                }
+            ),
+            BY_DRAW,
+            r"Traffic.*missing.*'id'",
+        ),
         (_rows(), BY_VALUE | {"value": "driver"}, r"'driver'.*numeric"),
+        (_rows(pp=[True, False, True]), BY_VALUE, r"'pp'.*numeric"),
+        (_rows(), BY_VALUE | {"interval": ("hi", "lo")}, r"Traffic.*interval.*'hi', 'lo'"),
         (_rows(), BY_VALUE | {"subtotals": {"S": "nope"}}, r"nope"),
         (pl.DataFrame(_draw_rows()), BY_DRAW | {"tooltip": OWN}, r"fields.*value"),
         (_unchecked(pl.LazyFrame(ROWS)), BY_VALUE, r"collect"),
@@ -231,7 +249,11 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
         "nat-label",
         "null-value",
         "null-draw-id",
+        "encoded-nan-label",
+        "encoded-null-draw-id",
         "text-value",
+        "boolean-value",
+        "interval-swapped",
         "unknown-subtotal-step",
         "fields-with-samples",
         "lazy",
