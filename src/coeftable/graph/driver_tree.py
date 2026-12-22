@@ -53,7 +53,7 @@ from coeftable.cards import (
 # place this distribution's package boundary needs it crossed.
 from coeftable.cards.measure import _budget, text_line_plan
 from coeftable.errors import SpecError
-from coeftable.format import Format, Number
+from coeftable.format import Format, Number, _formatted
 from coeftable.graph._layered import layered_positions
 from coeftable.graph.breakout import (
     Breakout,
@@ -84,23 +84,18 @@ from coeftable.graph.timeline import (
     timeline_strip,
 )
 from coeftable.graph.topology import check_acyclic, is_acyclic
+from coeftable.svg import _clip_label
 from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
 
 _DIRECTIONS: tuple[Direction, ...] = ("higher_is_better", "lower_is_better", "neutral")
 
-# The card headline (Metric) always uses a fixed internal number format --
-# it is not user-configurable. `fmt` formats edge contribution labels only;
-# `level_fmt` (see `DriverTree`) formats the raw level shown by each card's
-# sparkline trend and its endpoint label. Keeping the two distinct matters:
-# `fmt` is commonly a percentage, and a level is dollars, users, or a ratio.
-_HEADLINE_FORMAT = Number(decimals=1)
-
-# `Trend.fmt`'s own default when a caller passes no `level_fmt`: a plain,
-# unsigned number -- never a percentage, since the value it formats is a
-# raw level, not a contribution share.
-_LEVEL_FORMAT = Number(decimals=1)
-
 _CARD_WIDTH = 300
+
+# The most decimals a level gets when its format is chosen from the data.
+_MAX_LEVEL_DECIMALS = 8
+
+# The least room for a sparkline's end label, in pixels: `Trend`'s own default.
+_END_LABEL_WIDTH = 44
 
 # Wide enough that a moderate-length caller-supplied caption sentence does
 # not awkwardly wrap after just a word or two. Applied only to a root card
@@ -147,6 +142,54 @@ def _finite(value: object, *, name: str) -> float:
     return result
 
 
+def _check_level_fmt(level_fmt: object, *, name: str) -> None:
+    """Refuse a `level_fmt` that is neither a format nor a mapping of node id to format."""
+    if isinstance(level_fmt, Mapping):
+        for node_id, node_fmt in level_fmt.items():
+            if not callable(node_fmt):
+                raise SpecError(f"{name}[{node_id!r}] must be callable")
+    elif level_fmt is not None and not callable(level_fmt):
+        raise SpecError(f"{name} must be callable, a mapping of node id to callable, or None")
+
+
+def _level_format(
+    level_fmt: Format | Mapping[str, Format] | None, node_id: str, values: Sequence[float]
+) -> Format:
+    """Return the format of `node_id`'s levels, chosen from `values` when none is given.
+
+    The default is a plain number, since a small level may be a rate or a dollar
+    amount. It has one decimal, or enough for three significant digits of the
+    largest level when that is below 1, so a rate of 0.031 does not read 0.0. The
+    whole series decides, so all of a node's levels share one precision.
+    """
+    if isinstance(level_fmt, Mapping):
+        level_fmt = cast(Mapping[str, Format], level_fmt).get(node_id)
+    if level_fmt is not None:
+        return level_fmt
+    largest = max(abs(value) for value in values)
+    if largest == 0.0 or largest >= 1.0:
+        return Number(decimals=1)
+    # The exponent once rounded to three digits: 0.09996 is 1.00e-01, so 0.100.
+    exponent = int(f"{largest:.2e}".partition("e")[2])
+    return Number(decimals=min(2 - exponent, _MAX_LEVEL_DECIMALS))
+
+
+def _end_label_width(labels: Iterable[str], chrome: CardChrome) -> int:
+    """Return one end-label width for every card, so their plots and x axes line up.
+
+    It is the least width that leaves the longest label whole, but never so wide
+    that a card's plot gets less than half of its content width; a label that
+    still does not fit is shortened. `_clip_label` is what shortens it when the
+    sparkline is drawn, so asking it here keeps the two from disagreeing.
+    """
+    longest = max(labels, key=len)
+    content_width = _CARD_WIDTH - 2 * (chrome.padding + chrome.border_width)
+    cap = max(content_width // 2, _END_LABEL_WIDTH)
+    # The sparkline keeps 4px of the width clear and draws the label at 9px.
+    fits = (w for w in range(_END_LABEL_WIDTH, cap) if _clip_label(longest, w - 4, 9.0) == longest)
+    return next(fits, cap)
+
+
 def _operator_badge_text(op: str) -> str:
     return "\u00d7 decomposition" if op == "x" else "+ slice"
 
@@ -156,6 +199,7 @@ class _Residual:
     """A computed, injected residual node: an accounting leftover, not data."""
 
     id: str
+    parent: str
     values: tuple[float, ...]
     subtitle: str
 
@@ -204,8 +248,7 @@ def _validate_scalars(
         raise SpecError("DriverTree.breakouts must be a mapping")
     if not callable(fmt):
         raise SpecError("DriverTree.fmt must be callable")
-    if not callable(level_fmt):
-        raise SpecError("DriverTree.level_fmt must be callable")
+    _check_level_fmt(level_fmt, name="DriverTree.level_fmt")
     if direction not in _DIRECTIONS:
         raise SpecError("DriverTree.direction must be valid")
     if not isinstance(chrome, CardChrome):
@@ -568,7 +611,9 @@ def _apply_breakout_honesty(
         _reserve_residual_id(resid_id, (parent, breakout.key), seen_nodes, resid_ids)
         resid_values = tuple(p - i for p, i in zip(parent_series, implied, strict=True))
         subtitle = f"identity residual ({gap:.0%} of {titles[parent]})"
-        outcome.residuals[(parent, breakout.key)] = _Residual(resid_id, resid_values, subtitle)
+        outcome.residuals[(parent, breakout.key)] = _Residual(
+            resid_id, parent, resid_values, subtitle
+        )
 
     non_muted = [
         (child, node_series[child])
@@ -1030,6 +1075,7 @@ def _build_card(
     direction: Direction,
     fmt: Format,
     level_fmt: Format,
+    end_label_width: int,
     period_label: Callable[[float], str],
     periods: float,
     caption: str | None,
@@ -1066,9 +1112,10 @@ def _build_card(
         axis_fmt=period_label,
         direction=direction,
         role=role,
+        endpoint_width=end_label_width,
         annotations=annotations,
     )
-    content: list[Region | Adornment] = [Metric(values[-1], _HEADLINE_FORMAT, role=role), trend]
+    content: list[Region | Adornment] = [Metric(values[-1], level_fmt, role=role), trend]
     if node_events:
         content.append(Events(node_events, captions=True))
     if node_id in select_controls:
@@ -1137,7 +1184,7 @@ def DriverTree(
     theme: Theme = DEFAULT,
     chrome: CardChrome = DEFAULT_CHROME,
     dom_prefix: str = "g0",
-    level_fmt: Format = _LEVEL_FORMAT,
+    level_fmt: Format | Mapping[str, Format] | None = None,
     caption: str | None = None,
     strip_title: str | None = None,
     period_label: Callable[[Any], str] = default_period_label,
@@ -1166,10 +1213,24 @@ def DriverTree(
         DriverTree(levels, titles, breakouts, fmt, "period", metric="metric", value="value")
 
     ``fmt`` formats edge contribution labels (commonly a percentage share
-    of the parent's change). ``level_fmt`` formats each card's own raw
-    level -- the value plotted by its sparkline trend and its endpoint
-    label -- and defaults to a plain, unsigned number since a level is
-    dollars, users, or a ratio, never a contribution share.
+    of the parent's change). ``level_fmt`` formats each card's latest level,
+    both the large number and the label at the end of the sparkline. Pass one
+    format for every card, or a mapping of node id to format when metrics have
+    different units::
+
+        level_fmt = {
+            "revenue": Number(decimals=0, prefix="$"),
+            "conversion": Percent(decimals=1, signed=False, scale=100.0),
+        }
+
+    With no ``level_fmt``, or for a node left out of the mapping, the format is
+    a plain number chosen from the node's own levels: one decimal, or three
+    significant digits (at most 8 decimals) when every level is below 1 in size,
+    so 0.031 reads ``0.0310``. Zeros keep one decimal. An id that is not in
+    ``breakouts`` is refused. An injected ``"Unattributed"`` card uses its
+    parent's format. When a level is too long for the space beside its
+    sparkline, every sparkline narrows to make room, to no less than half of
+    the card.
 
     With a mapping, ``x`` must be strictly increasing and evenly spaced (no duplicate,
     descending, or irregular coordinates): a caller-supplied caption's
@@ -1243,6 +1304,13 @@ def DriverTree(
     )
     breakout_map = _build_breakout_map(breakouts)
     topology = _build_topology(breakout_map)
+    if isinstance(level_fmt, Mapping):
+        unknown = [node_id for node_id in level_fmt if node_id not in topology.seen]
+        if unknown:
+            raise SpecError(
+                f"DriverTree.level_fmt names {unknown}, which are not nodes of the tree; "
+                f"valid ids are {topology.node_order}"
+            )
     levels = level_inputs(
         series,
         x,
@@ -1304,6 +1372,23 @@ def DriverTree(
     # dropping its card marker and caption, which reads as missing data.
     events = _validated_events(events, known=set(topology.node_order))
 
+    # One format per node for both the large number and the sparkline's end label,
+    # so the two always agree. `fmt` formats contributions and never a level.
+    level_fmts = {
+        node_id: _level_format(level_fmt, node_id, node_series[node_id])
+        for node_id in topology.node_order
+    }
+    # An injected residual is in its parent's units.
+    for resid in residual_by_id.values():
+        level_fmts[resid.id] = level_fmts[resid.parent]
+    end_label_width = _end_label_width(
+        (
+            _formatted(node_fmt, node_series[node_id][-1], name="DriverTree.level_fmt")
+            for node_id, node_fmt in level_fmts.items()
+        ),
+        chrome,
+    )
+
     cards = [
         _build_card(
             node_id,
@@ -1316,7 +1401,8 @@ def DriverTree(
             x_domain=x_domain,
             direction=direction,
             fmt=fmt,
-            level_fmt=level_fmt,
+            level_fmt=level_fmts[node_id],
+            end_label_width=end_label_width,
             period_label=period_label,
             periods=periods,
             caption=caption,
