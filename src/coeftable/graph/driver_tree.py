@@ -1185,9 +1185,10 @@ def DriverTree(
     and otherwise holds only digits and separators, such as ``2026-Q1``,
     ``2026-W05``, ``2026/03``, ``20260301`` or ``2026-03-01T00:00``, when every
     period has the same shape. Other text keeps the order of its rows, which
-    must be the same for every metric. Every metric needs exactly one value
-    per period, and dates with a hole are refused. A number or text period
-    that is absent for every metric cannot be detected.
+    must be the same for every metric; that includes times with a UTC offset
+    and dates such as ``20012026`` that read as day, month, year. Every metric
+    needs exactly one value per period, and dates with a hole are refused. A
+    number or text period that is absent for every metric cannot be detected.
 
     ``caption`` is optional text placed on the root card. It defaults to
     ``None``, so nothing renders unless a caller supplies one -- this
