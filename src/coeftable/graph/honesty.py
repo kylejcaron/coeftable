@@ -46,6 +46,9 @@ _TRUSTED_CHANGES = 20
 _APART_LEVEL = 0.05
 _MAX_APART_SHARE = 0.25
 _MIN_USUAL_CHANGES = 3
+# Jumps whose net is at most this share of their total size mostly undo each other.
+# A metric that switches up, down and up again between two levels has a third.
+_MAX_CANCELLING_NET = 0.4
 
 # Below this magnitude a positive double is subnormal and has lost most of
 # its precision; a quotient landing here is not trustworthy even though it
@@ -219,6 +222,8 @@ def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
 
     Each is compared with the changes nearer to the median than itself, as a new
     observation would be, at a level shared between the changes it could have been.
+    None are returned when they mostly undo each other: switching back and forth is
+    how the series usually moves.
     """
     count = len(changes)
     median = statistics.median(changes)
@@ -239,6 +244,9 @@ def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
             # Of changes equally far out, all or none are left out: rounding orders them.
             and not _is_effectively_constant((distances[index], distances[nearest[size - 1]]))
         ):
+            jumps = [changes[position] for position in nearest[size:]]
+            if abs(math.fsum(jumps)) <= _MAX_CANCELLING_NET * math.fsum(map(abs, jumps)):
+                return frozenset()
             return frozenset(nearest[size:])
         mean += gap / (size + 1)
         squares = grown
@@ -287,7 +295,8 @@ def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
     A few changes that stand clearly apart from the others, such as a launch,
     are not counted as usual movement, so they do not widen the band. Telling
     them apart takes at least 5 periods for a jump within one period, and about
-    13 for a change that builds up over two or three.
+    13 for a change that builds up over two or three. Jumps that mostly undo
+    each other do count: the series switches back and forth.
 
     A change too large for a percentage is refused. When only the upper bound
     is too large, it is cut off at the largest float: callers read which side
