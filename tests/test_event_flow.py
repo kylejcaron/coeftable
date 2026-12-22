@@ -1253,6 +1253,10 @@ def test_stage_gap_uses_the_furthest_reaching_painted_extent_for_a_thick_labeled
         stage_gap=150,
     )
     _assert_no_wire_samples_enter_any_card(graph)
+    # The drawn curve bulges far enough for its whole stroke to clear the cards.
+    stage_edge = dict(graph.measure().boxes)["p"][0]
+    reach = stage_edge - min(x for x, _y in _all_wire_samples(graph)["q-p"])
+    assert reach == pytest.approx(70.0, abs=0.01)
     with pytest.raises(
         SpecError,
         match=re.escape(
@@ -1766,6 +1770,12 @@ def test_two_thick_same_side_loops_keep_their_painted_stroke_corridors_disjoint(
     # |100 - 30| = 70 == 2*stroke_half(60) + chip_gap(10): exactly one
     # chip_gap of real clearance between the two painted stroke corridors.
     assert abs(corridor_first - corridor_second) >= 2 * stroke_half + graph.chrome.chip_gap
+    # The drawn curves stop short of those corridors, so measure them too.
+    stage_edge = min(box[0] for _card_id, box in graph.measure().boxes)
+    reach_first, reach_second = (
+        stage_edge - min(x for x, _y in samples) for samples in _all_wire_samples(graph).values()
+    )
+    assert reach_second - reach_first > 2 * stroke_half
     pills = dict(graph._layout.flow_pills)
     assert not _rects_overlap(
         _painted_pill_rect(pills["b-a"], graph), _painted_pill_rect(pills["c-a"], graph)
