@@ -1627,17 +1627,24 @@ gap badge instead, since it has no subtraction fix. A decomposition explaining
 under 80% of its parent refuses to build rather than render a misleading tree.
 
 Each wire's label is coloured by comparing its own child's change across the
-window with how much that child usually moves from one period to the next. The
-band around the change is twice the standard deviation of the period-to-period
-log changes. If the band includes no change, the label is muted and ends in
-`· ns`; otherwise it is coloured according to `direction`. With
-`direction="neutral"` a label that has a band always gets the neutral colour.
+window with how far that child's usual movement could have carried it. That
+range is the band around the change. If the band includes no change, the label
+is muted and ends in `· ns`; otherwise it is coloured according to `direction`.
+With `direction="neutral"` a label that has a band always gets the neutral
+colour.
+
+The band starts from how much the child usually moves from one period to the
+next. It then checks whether the child bounces around a level, with ups followed
+by downs, or drifts, with each change building on the last. The more it drifts,
+the more the band widens as the window gets longer. A few periods are not enough
+to tell the two apart, so the band is cautious and assumes drift: with 3 or 4
+periods most labels are muted, unless the child moves as steadily as most of
+those in the example above.
 
 This band is a rule of thumb, not a confidence interval or a statistical test.
-It treats each period's wobble as independent of the next, makes no allowance
-for trends or seasonality, and can rest on as few as two changes. It also does
-not widen as the window gets longer, so a metric that drifts, with each change
-building on the last, is coloured too readily over a long window. So:
+It makes no allowance for seasonality, so compare like with like, such as the
+same week a year earlier. In a metric that drifts, a real change is often muted
+over a long window, because drift alone could have moved it as far. So:
 
 - **A muted label** means the change does not stand out from the child's usual
   movement, or that no band could be calculated. It does not mean that nothing
@@ -1645,8 +1652,8 @@ building on the last, is coloured too readily over a long window. So:
 - **A coloured label** means the change does stand out. It does not mean that
   the change is proven to be real, or say what caused it.
 
-The ribbon on each sparkline comes from the same period-to-period changes and
-is the same kind of rough guide.
+The ribbon on each sparkline comes from the same period-to-period changes. It is
+also a rough guide, and it does not check for drift.
 
 Siblings that are not muted get a trade-off callout when they move against each
 other from period to period: the correlation between their changes is below
