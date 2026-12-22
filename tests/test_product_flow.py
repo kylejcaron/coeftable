@@ -97,7 +97,7 @@ def test_product_step_is_frozen_and_slotted():
     assert hasattr(ProductStep, "__slots__")
     assert not hasattr(instance, "__dict__")
     with pytest.raises(dataclasses.FrozenInstanceError):
-        instance.title = "nope"
+        instance.title = "nope"  # ty: ignore[invalid-assignment]
 
 
 def test_product_step_snapshots_series_and_diagnostics_inputs():

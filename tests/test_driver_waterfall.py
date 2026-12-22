@@ -61,6 +61,18 @@ def _short(op: Op | None = "+") -> _Case:
     return series, titles, "spend", breakout, (0.0, 1.0, 2.0)
 
 
+def _small_gap() -> _Case:
+    """A split within 0.4% of its parent's level that overstates the change by 0.4 pp."""
+    series: _Series = {
+        "p": (1000.0, 1001.0, 1002.0),
+        "a": (600.0, 602.0, 604.0),
+        "b": (396.0, 397.0, 398.0),
+    }
+    titles = {"p": "Parent", "a": "A", "b": "B"}
+    breakout = Breakout(key="k", label="by k", op="+", children=("a", "b"))
+    return series, titles, "p", breakout, (0.0, 1.0, 2.0)
+
+
 def _mult_gap(op: Op | None = "x") -> _Case:
     """A product ~10% short of its parent at the first endpoint: the tree badges it."""
     series: _Series = {
@@ -164,6 +176,7 @@ def _badges(content: Sequence[object], role: str) -> list[str]:
 _PARITY = {
     "plus": (lambda: _noisy("+"), "+"),
     "times": (lambda: _mult_gap("x"), "x"),
+    "plus_small_gap": (_small_gap, "+"),
     "plus_op_none": (lambda: _short(None), "+"),
     "times_op_none": (lambda: _exact_product(None), "x"),
 }
@@ -232,8 +245,8 @@ def test_builder_svg_matches_emitter():
 
 
 def test_small_additive_gap_becomes_residual():
-    # Children explain spend to within 0.4% of its level, so the tree adds no residual,
-    # yet their +0.3 pp each overshoot the parent's +0.2% by 0.4 pp.
+    # Children explain spend to within 0.4% of its level, yet their +0.3 pp each
+    # overshoot the parent's +0.2% by 0.4 pp.
     case = _two_point((1000.0, 1002.0), [(500.0, 503.0), (496.0, 499.0)], "+")
     series, _, _, _, _ = case
     assert combined_identity_gap(series["p"], [series["a"], series["b"]], "+") <= RESIDUAL_WARN

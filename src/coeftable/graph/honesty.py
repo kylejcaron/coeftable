@@ -3,6 +3,10 @@
 Pure functions over level series. Nothing here knows about cards, graphs, or
 HTML: a decomposition's credibility is arithmetic, and keeping it separate is
 what makes it testable.
+
+The bands and the trade-off threshold here are rules of thumb, not statistical
+tests. They treat each period's noise as independent, know nothing of trends or
+seasonality, and accept as few as three observations, which is two changes.
 """
 
 from __future__ import annotations
@@ -153,10 +157,13 @@ def _percent(log_change: float) -> float:
 
 
 def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
-    """Percent change first-to-last with its +/-2 sigma band, as percentages.
+    """Percent change first-to-last with a rule-of-thumb band, as percentages.
 
-    The band is 2*stdev(changes), not 2*level_noise: the endpoint comparison
-    carries the noise of both endpoints.
+    The band is twice the standard deviation of the period-to-period log
+    changes, not 2*level_noise: the endpoint comparison carries the noise of
+    both endpoints. It is not a confidence interval. It assumes independent
+    noise around each level, so it does not widen with the number of periods
+    and understates the spread when changes build on each other.
     """
     values = _levels(series, name="series")
     changes = weekly_log_changes(values)
@@ -172,7 +179,7 @@ def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
 def ribbon_bounds(
     series: Sequence[float],
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Multiplicative +/-2 sigma bounds around each observed level."""
+    """Rule-of-thumb bounds around each level: two `level_noise` either way, multiplied."""
     values = _levels(series, name="series")
     sigma = level_noise(values)
     purpose = "a +/-2 sigma ribbon"
@@ -268,8 +275,10 @@ def implied_series(children: Sequence[Sequence[float]], op: str) -> tuple[float,
     return tuple(_combine_column(tuple(column), op) for column in columns)
 
 
-def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], op: str) -> float:
-    """Mean relative discrepancy between a parent and its combined children."""
+def _parent_and_implied(
+    parent: Sequence[float], children: Sequence[Sequence[float]], op: str
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Coerce the parent and combine its children, refusing empty or mismatched series."""
     try:
         values = tuple(float(value) for value in parent)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -279,6 +288,12 @@ def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], o
     implied = implied_series(children, op)
     if len(implied) != len(values):
         raise SpecError("decomposition children must match the parent's length")
+    return values, implied
+
+
+def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], op: str) -> float:
+    """Mean relative discrepancy between a parent and its combined children."""
+    values, implied = _parent_and_implied(parent, children, op)
     for value in values:
         if not math.isfinite(value) or value == 0.0:
             raise SpecError("decomposition parent values must be finite and non-zero")
@@ -367,14 +382,8 @@ def endpoint_identity_gap(
     (`log_ratio(child[-1], child[0])`), so whether to trust them has to be
     judged at the endpoints too, not smoothed away by an in-between average.
     """
-    implied = implied_series(children_series, op)
-    # Coerced the way `identity_gap` coerces its own parent, so this public
-    # function meets the module's one contract -- only `SpecError` escapes --
-    # for non-numeric input as well as for zero and non-finite input.
-    try:
-        first, last = float(parent_series[0]), float(parent_series[-1])
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise SpecError("decomposition parent values must be finite numbers") from exc
+    values, implied = _parent_and_implied(parent_series, children_series, op)
+    first, last = values[0], values[-1]
     for value in (first, last):
         if not math.isfinite(value) or value == 0.0:
             raise SpecError("decomposition parent values must be finite and non-zero")
