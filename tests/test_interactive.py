@@ -1,3 +1,4 @@
+from datetime import date
 from html.parser import HTMLParser
 
 import pytest
@@ -151,6 +152,37 @@ def test_union_selection_ties_gaps_duplicates_and_keyboard(page):
     accessibility.detach()
     page.keyboard.press("Escape")
     assert page.locator(".ct-tooltip-panel").is_hidden()
+
+
+@pytest.mark.integration
+def test_plot_with_its_own_axis_and_legend_selects_the_hovered_date(page):
+    months = [date(2026, month, 1) for month in (1, 2, 3)]
+    none = [None] * 3
+    plot = sparkline_multi(
+        [
+            Trace(months, [1, 2, 3], none, none, "#123456", False, "Control"),
+            Trace(months, [2, 3, 4], none, none, "#567890", False, "One-page checkout"),
+            Trace(months, [3, 4, 5], none, none, "#987654", False, "Two-page checkout"),
+        ],
+        height=60,
+        show_axis=True,
+        tooltip=Tooltip(),
+    )
+    page.set_content(interactive_html(plot))
+    line = page.locator("polyline").first.bounding_box()
+    # Just right of the middle of January and February, between the lines and the axis.
+    page.mouse.move(line["x"] + line["width"] * 0.3, line["y"] + line["height"])
+    text = _text(page)
+    assert "2026-02-01" in text and "One-page checkout" in text and "3.00" in text
+    guide = page.locator(".ct-tooltip-guide").bounding_box()
+    names = page.locator("svg text", has_text="checkout")
+    ticks = page.locator("svg text", has_text="Feb").bounding_box()
+    assert names.count() == 2
+    assert guide["y"] >= max(
+        box["y"] + box["height"] for box in map(lambda i: names.nth(i).bounding_box(), (0, 1))
+    )
+    assert guide["y"] + guide["height"] <= ticks["y"]
+    assert abs(guide["x"] - line["x"] - line["width"] * 31 / 59) < 1.5
 
 
 @pytest.mark.integration
