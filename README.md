@@ -621,9 +621,11 @@ arms = pl.DataFrame({
 lines = sparkline_multi(data=arms, x="month", y="rate", series="arm", show_axis=True)
 ```
 
-`sparkline_bar` takes `show_axis=True` too. `height` sets the height of the plot
-alone, so the axis and legend make the `<svg>` taller. Set the tick labels with
-`axis_fmt`, and the colors with `series_colors={"Control": "#9E9E9E"}`.
+Choose the colors with `series_colors={"Control": "#9E9E9E"}`.
+
+`sparkline_bar` takes `show_axis=True` too. In both, `axis_fmt` formats the tick
+labels, and `height` sets the height of the plot alone, so the axis and legend
+make the `<svg>` taller.
 
 To put one axis under several plots, draw it with `sparkline_axis` and give it
 and every plot the same `x_domain`, `width`, `inset`, `show_endpoint` and
