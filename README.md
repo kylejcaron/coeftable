@@ -656,6 +656,9 @@ For several lines, pass `sparkline_multi` a list of `Trace` objects.
 Naming the bounds draws the ribbons. A table with `series` draws them only with
 `show_ribbon=True`.
 
+Tables default to `ref=0`, which draws a line at zero and stretches the y range to
+include it. These plots have no reference line unless you pass `ref`.
+
 **How dataframe rows are read.** These rules also apply to the card region
 [`Trend`](#metric-cards):
 
@@ -663,10 +666,12 @@ Naming the bounds draws the ribbons. A table with `series` draws them only with
 - An x that repeats within a line is an error: filter to one series or
   aggregate first. Table sparklines keep repeated points.
 - A row without an x or series value is an error. A missing y leaves a gap.
+- An infinite value, or a lower bound above its upper bound, is an error.
 - Convert months stored as integers, such as `202612`, to dates. They are
   otherwise read as plain numbers, which leaves a jump at each new year.
 - Convert a column of pandas periods with `.dt.to_timestamp()`.
-- Times with a time zone are placed and labelled in UTC.
+- Times with a time zone are placed and labelled in UTC. Mixing times with and
+  without a time zone is an error; table sparklines draw them together.
 
 `coeftable.plots` also has `forest_axis`, the shared axis under a column of
 forest plots, and `ResolvedRule` and `ResolvedBand`, which add reference lines
@@ -1803,11 +1808,37 @@ rather than replace
 `ref`: `ref` remains the built-in semantic reference that controls colors and
 its optional dashed line.
 
-On standalone plots and card regions, `annotations=` takes `ResolvedRule` and
-`ResolvedBand` from `coeftable.plots`. These hold positions, not column names.
+On standalone plots and the card regions `Trend` and `QuantileDotplot`,
+`annotations=` takes `ResolvedRule` and `ResolvedBand` from `coeftable.plots`.
+These hold positions, not column names, and have no defaults:
+
+```python
+from datetime import date
+
+from coeftable.plots import ResolvedRule, sparkline_bar
+
+launch = ResolvedRule(
+    at=date(2026, 1, 15),
+    axis="x",
+    layer="overlay",       # or "underlay"
+    affect_domain=True,
+    color="#C44E52",       # None uses the theme's axis color
+    opacity=1.0,
+    width=1.0,
+    dash="dashed",         # or "solid", "dotted"
+)
+line = sparkline_bar(
+    [date(2026, 1, 1), date(2026, 2, 1)], [1.0, 1.2], annotations=[launch]
+)
+```
+
 On a `Trend`, `sparkline_bar` or `sparkline_multi` whose x values are dates,
 give x-axis positions as dates too: `at` for a rule, `start` and `end` for a
 band.
+
+If you set the range yourself, a `Trend` raises `SpecError` for an annotation
+outside it that has `affect_domain=True`. The plot functions leave it out, and
+draw only the part of a band that is inside the range.
 
 In a card, `Event(..., at=...)` takes a date in the same way, and
 `Events.rules()` turns the events into rules for the plot. These rules never
