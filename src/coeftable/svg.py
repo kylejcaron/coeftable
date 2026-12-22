@@ -1996,7 +1996,8 @@ def sparkline_multi(  # noqa: PLR0913
     Rows of a dataframe may come in any order: each line is sorted by `x`. Lines are
     ordered by series value and take the theme's series colours in that order, as in
     `CoefTable.sparkline`. An `x` that repeats within a series is refused, so filter or
-    aggregate first. Traces are drawn in the order given and may repeat `x`.
+    aggregate first. Numeric columns are read as floats, so a custom `fmt` receives a
+    float. Traces are drawn in the order given and may repeat `x`.
 
     ``tooltip`` enables passive metadata. ``tooltip_values`` is aligned to
     input traces (empty entries are allowed), with each field matching that
@@ -2196,8 +2197,9 @@ def sparkline_bar(
         sparkline_bar(data=df, x="month", y="revenue", lower="lo", upper="hi")
 
     Rows of a dataframe may come in any order: they are sorted by `x`. An `x` that
-    repeats is refused, so filter to one series or aggregate first. Sequences are
-    drawn in the order given and may repeat `x`.
+    repeats is refused, so filter to one series or aggregate first. Numeric columns are
+    read as floats, so a custom `fmt` receives a float. Sequences are drawn in the
+    order given and may repeat `x`.
 
     ``tooltip`` enables passive metadata for horizontal inspection;
     ``tooltip_values`` fields must match the point arrays. With a dataframe, use
@@ -2330,7 +2332,7 @@ def sparkline_bar(
             tooltip=tooltip,
             tooltip_values=tooltip_values,
         )
-        x, y, lower, upper, tooltip_values = line[1:]
+        _, x, y, lower, upper, tooltip_values, _ = line
     if (lower is None) != (upper is None):
         raise SpecError("sparkline_bar: lower and upper must be provided together")
     if lower is None or upper is None:

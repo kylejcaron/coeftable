@@ -20,6 +20,7 @@ from coeftable._points import (
     is_missing_x,
     place_x,
     read_lines,
+    refuse_bad_values,
     refuse_column_names,
     refuse_date_marks,
 )
@@ -405,6 +406,7 @@ class Trend(Region):
 
     Its rows may come in any order: they are sorted by ``x``. A missing or repeated ``x``
     is refused, so filter to one series or aggregate first. A missing ``y`` is a gap.
+    Numeric columns are read as floats, so a custom ``fmt`` receives a float.
     Without ``data`` they are sequences, drawn in the order given.
 
     ``x`` holds numbers, or dates, datetimes or numpy times, which give the plot a date
@@ -543,6 +545,14 @@ class Trend(Region):
             upper=self.upper,
             tooltip=self.tooltip,
             tooltip_values=_canonical(self.tooltip_values, name="Trend.tooltip_values"),
+        )
+        # Checked here, while the names and the caller's row numbers are still known.
+        refuse_bad_values(
+            line,
+            name="Trend",
+            y=cast(str, self.y),
+            lower=cast("str | None", self.lower),
+            upper=cast("str | None", self.upper),
         )
         for name in ("x", "y", "lower", "upper", "tooltip_values"):
             _set(self, name, getattr(line, name))

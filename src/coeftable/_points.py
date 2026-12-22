@@ -65,6 +65,8 @@ class Line(NamedTuple):
         The interval bounds, or None when the caller named no columns for them.
     tooltip_values
         The values of the tooltip's fields.
+    rows
+        The dataframe row each point came from.
     """
 
     key: Any
@@ -73,6 +75,7 @@ class Line(NamedTuple):
     lower: list[float | None] | None
     upper: list[float | None] | None
     tooltip_values: tuple[TooltipValues, ...]
+    rows: list[int]
 
 
 class LineInputs(NamedTuple):
@@ -442,6 +445,15 @@ def _x_values(frame: nw.DataFrame[Any], column: str, *, name: str) -> list[Any]:
             f"{name}: column {column!r} must hold only finite numbers or only dates, but row "
             f"{row} holds {values[row]!r}; convert the column to dates"
         )
+    if dated:
+        first: dict[_Kind | None, int] = {}
+        for row, value in enumerate(values):
+            first.setdefault(_kind(_from_numpy(value)), row)
+        if "naive" in first and "aware" in first:
+            raise SpecError(
+                f"{name}: column {column!r} mixes times with and without a time zone: "
+                f"row {first['aware']} has one and row {first['naive']} does not"
+            )
     return values
 
 
@@ -458,6 +470,44 @@ def _rows_by_series(frame: nw.DataFrame[Any], series: str, *, name: str) -> dict
     for row, key in enumerate(keys):
         rows[key].append(row)
     return rows
+
+
+def refuse_bad_values(
+    line: Line, *, name: str, y: str, lower: str | None, upper: str | None
+) -> None:
+    """Refuse infinite values and crossed bounds, naming the dataframe's columns and row.
+
+    Parameters
+    ----------
+    line
+        The points read from the dataframe.
+    name
+        The surface to name in errors.
+    y, lower, upper
+        The columns that `line` was read from.
+
+    Raises
+    ------
+    SpecError
+        When a y value or bound is infinite, or a lower bound is above its upper bound.
+    """
+    for column, values in ((y, line.y), (lower, line.lower), (upper, line.upper)):
+        if values is None:
+            continue
+        for row, value in zip(line.rows, values, strict=True):
+            if value is not None and not isfinite(value):
+                raise SpecError(
+                    f"{name}: column {column!r} must be finite or missing, but row {row} "
+                    f"holds {value!r}"
+                )
+    if line.lower is None or line.upper is None:
+        return
+    for row, low, high in zip(line.rows, line.lower, line.upper, strict=True):
+        if low is not None and high is not None and low > high:
+            raise SpecError(
+                f"{name}: column {lower!r} must not exceed column {upper!r}, but row {row} "
+                f"holds {low!r} and {high!r}"
+            )
 
 
 def read_lines(
@@ -498,7 +548,8 @@ def read_lines(
     ------
     SpecError
         When `data` is not a dataframe with rows, the arguments do not name its columns,
-        or an x value is missing, repeated in one line or neither number nor date.
+        or an x value is missing, repeated in one line or neither number nor date; or
+        when x mixes times with and without a time zone.
     ColumnNotFoundError
         When a named column is absent.
     """
@@ -565,6 +616,7 @@ def read_lines(
                 tuple(
                     _field_values(field, [column[row] for row in rows]) for field, column in extras
                 ),
+                rows,
             )
         )
     return LineInputs(

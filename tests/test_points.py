@@ -533,6 +533,12 @@ def test_frame_edges():
         [control._replace(color=DEFAULT.series_color(0)), _arm("variant", 1)]
     )
 
+    # Only `Trend` refuses these; the functions draw them, as they do from lists.
+    odd = {"revenue": [1.0, float("inf"), 1.2, 1.9], "lo": [5.0, *LO[1:]]}
+    assert sparkline_bar(
+        data=pl.DataFrame(ROWS | odd), x="month", y="revenue", lower="lo", upper="hi"
+    ) == sparkline_bar(MONTHS, odd["revenue"], odd["lo"], HI)
+
     gap = [Y[0], None, *Y[2:]]
     assert _html(_trend({"revenue": gap})) == _html(Trend(x=MONTHS, y=gap))
 
@@ -627,6 +633,31 @@ REPEATED_ARM = [*ARMS, next(row for row in ARMS if row["arm"] == "control")]
             lambda: _trend({"revenue": ["a", "b", "c", "d"]}),
             SpecError,
             "^Trend: column 'revenue' must be numeric",
+        ),
+        # The rows are shuffled, so the caller's row is not the sorted position.
+        (
+            lambda: _trend(SHUFFLED | {"revenue": [float("inf"), 1.0, 2.0, 3.0]}),
+            SpecError,
+            "^Trend: column 'revenue' must be finite or missing, but row 0 holds inf",
+        ),
+        (
+            lambda: _trend(
+                SHUFFLED | {"hi": [3.0, 3.0, float("-inf"), 3.0]}, lower="lo", upper="hi"
+            ),
+            SpecError,
+            "^Trend: column 'hi' must be finite or missing, but row 2 holds -inf",
+        ),
+        (
+            lambda: _trend(SHUFFLED | {"hi": [0.5, 3.0, 3.0, 3.0]}, lower="lo", upper="hi"),
+            SpecError,
+            "^Trend: column 'lo' must not exceed column 'hi', but row 0 holds 1.0 and 0.5",
+        ),
+        (
+            lambda: _trend(
+                data=pd.DataFrame(ROWS | {"month": [LAUNCH, *AWARE[:2], datetime(2026, 5, 1)]})
+            ),
+            SpecError,
+            "^Trend: column 'month' mixes times .*row 1 has one and row 3 does not",
         ),
         (lambda: _trend(x="week"), ColumnNotFoundError, "Trend: .*'week'"),
         (
