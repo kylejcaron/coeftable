@@ -630,11 +630,11 @@ the bounds and `ref`, plus a little padding. Pass `x_domain` or `domain` to set
 one yourself.
 
 **Several lines and an axis.** `sparkline_multi` draws one line per value of
-the `series` column. A standalone sparkline has no x-axis of its own, so draw
-one with `sparkline_axis` and place it underneath:
+the `series` column. `show_axis=True` adds the x-axis under the plot, and a
+legend above it when there are two or more lines:
 
 ```python
-from coeftable.plots import sparkline_axis, sparkline_multi
+from coeftable.plots import sparkline_multi
 
 # One row per month and arm.
 arms = pl.DataFrame({
@@ -642,23 +642,19 @@ arms = pl.DataFrame({
     "arm": ["Control"] * 3 + ["Treatment"] * 3,
     "rate": [3.1, 3.0, 3.2, 3.1, 3.6, 4.1],
 })
-colors = {"Control": "#9E9E9E", "Treatment": "#4C72B0"}
-x_domain = (arms["month"].min(), arms["month"].max())
-
-lines = sparkline_multi(
-    data=arms, x="month", y="rate", series="arm",
-    series_colors=colors, x_domain=x_domain,
-)
-axis = sparkline_axis(
-    x_domain=x_domain, fmt=ct.DateAxis(), theme=DEFAULT, legend=list(colors.items())
-)
-html = lines + axis
+lines = sparkline_multi(data=arms, x="month", y="rate", series="arm", show_axis=True)
 ```
 
-Give the plot and the axis the same `x_domain`, and the same `width`, `inset`,
-`show_endpoint` and `endpoint_width` if you change them. If the plot has
-`show_y_axis=True`, also set its `domain` and `y_axis_fmt`, and pass them to the
-axis as `y_axis_domain` and `y_axis_fmt`.
+Choose the colors with `series_colors={"Control": "#9E9E9E"}`.
+
+`sparkline_bar` takes `show_axis=True` too. In both, `axis_fmt` formats the tick
+labels, and `height` sets the height of the plot alone, so the axis and legend
+make the `<svg>` taller.
+
+To put one axis under several plots, draw it with `sparkline_axis` and give it
+and every plot the same `x_domain`, `width`, `inset`, `show_endpoint` and
+`endpoint_width`; if the plots have a y-axis, also give them the same `domain`
+and `y_axis_fmt`, and pass those to the axis as `y_axis_domain` and `y_axis_fmt`.
 
 **Lists.** Without a dataframe, pass the points as lists, in the order to draw
 them:

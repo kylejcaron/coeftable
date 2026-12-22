@@ -2475,6 +2475,28 @@ def test_sparkline_axis_legend_ellipsizes_a_long_label_instead_of_overflowing():
     assert text.endswith("\u2026")
 
 
+@pytest.mark.parametrize(
+    ("names", "shown"),
+    [
+        (["Control", "One-page checkout"], ["Control", "One-page checkout"]),
+        (["Control", "One-page checkout", "B" * 12], ["Control", "One-page c\u2026"]),
+        # These letters are about twice as wide as Latin ones.
+        (["Control", "結帳頁面改版測試甲乙"], ["Control", "結帳頁面改版測試甲乙"]),
+        (["Control", "結帳頁面改版測試", "結帳頁面改版測試"], ["Control", "結帳頁面改\u2026"]),
+    ],
+    ids=["fits", "overflows", "wide-letters-fit", "wide-letters-overflow"],
+)
+def test_sparkline_axis_legend_shortens_names_only_when_the_row_is_too_narrow(names, shown):
+    svg = sparkline_axis(
+        x_domain=(0.0, 2.0),
+        fmt=Number(decimals=0),
+        theme=DEFAULT,
+        width=200,
+        legend=[(name, "#111111") for name in names],
+    )
+    assert re.findall(r"<rect [^>]*/><text[^>]*>([^<]*)</text>", svg) == shown
+
+
 def test_sparkline_axis_legend_drops_chips_that_do_not_fit_rather_than_overflowing():
     entries = [(f"series-{i}", "#111111") for i in range(30)]
     svg = sparkline_axis(

@@ -1,3 +1,4 @@
+from datetime import date
 from html.parser import HTMLParser
 
 import pytest
@@ -151,6 +152,71 @@ def test_union_selection_ties_gaps_duplicates_and_keyboard(page):
     accessibility.detach()
     page.keyboard.press("Escape")
     assert page.locator(".ct-tooltip-panel").is_hidden()
+
+
+@pytest.mark.integration
+def test_plot_with_its_own_axis_and_legend_selects_the_hovered_date(page):
+    months = [date(2026, month, 1) for month in (1, 2, 3)]
+    none = [None] * 3
+    plot = sparkline_multi(
+        [
+            Trace(months, [1, 2, 3], none, none, "#123456", False, "Control"),
+            Trace(months, [2, 3, 4], none, none, "#567890", False, "One-page checkout"),
+            Trace(months, [3, 4, 5], none, none, "#987654", False, "Two-page checkout"),
+        ],
+        height=60,
+        show_axis=True,
+        tooltip=Tooltip(),
+    )
+    page.set_content(interactive_html(plot))
+    line = page.locator("polyline").first.bounding_box()
+    # Just right of the middle of January and February, between the lines and the axis.
+    page.mouse.move(line["x"] + line["width"] * 0.3, line["y"] + line["height"])
+    text = _text(page)
+    assert "2026-02-01" in text and "One-page checkout" in text and "3.00" in text
+    guide = page.locator(".ct-tooltip-guide").bounding_box()
+    canvas = page.locator("svg").bounding_box()
+    ticks = page.locator("svg text", has_text="Feb").bounding_box()
+    for name in ("Control", "One-page checkout", "Two-page checkout"):
+        box = page.locator("svg text", has_text=name).bounding_box()
+        assert canvas["x"] <= box["x"]
+        assert box["x"] + box["width"] <= canvas["x"] + canvas["width"]
+        assert canvas["y"] <= box["y"]
+        assert box["y"] + box["height"] <= guide["y"]
+    assert guide["y"] + guide["height"] <= ticks["y"]
+    assert abs(guide["x"] - line["x"] - line["width"] * 31 / 59) < 1.5
+
+
+@pytest.mark.integration
+def test_lines_outside_their_range_stay_in_the_plot_after_a_hidden_copy(page):
+    none = [None] * 3
+    plot = sparkline_multi(
+        [
+            Trace([0, 1, 2], [1, 9, 1], none, none, "#123456", False, "Control"),
+            Trace([0, 1, 2], [2, -9, 2], none, none, "#567890", False, "Variant"),
+        ],
+        domain=(0, 3),
+        height=60,
+        show_axis=True,
+    )
+    page.set_content(
+        "<style>svg{overflow:visible}</style>"
+        f'<div style="display:none">{plot}</div><div id="shown">{plot}</div>'
+    )
+    # Whether a line is drawn at any pixel of the plot, and at any pixel around it.
+    drawn = page.locator("#shown > svg").evaluate("""svg => {
+        const box = svg.getBoundingClientRect(), top = -svg.viewBox.baseVal.y;
+        const found = {plot: false, around: false};
+        for (let y = 0.5; y < box.height; y++) {
+            for (let x = 0.5; x < box.width; x++) {
+                const line = document.elementsFromPoint(box.x + x, box.y + y)
+                    .some(element => element.matches("polyline"));
+                if (line) found[y > top && y < top + 60 ? "plot" : "around"] = true;
+            }
+        }
+        return found;
+    }""")
+    assert drawn == {"plot": True, "around": False}
 
 
 @pytest.mark.integration

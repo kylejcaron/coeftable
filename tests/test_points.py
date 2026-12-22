@@ -39,6 +39,7 @@ Y, LO, HI = [1.0, 1.4, 1.2, 1.9], [0.8, 1.1, 1.0, 1.5], [1.2, 1.7, 1.4, 2.3]
 NAT: Any = pd.NaT
 NONE: Any = None
 TEXT: Any = "2026-01"
+YEAR: Any = 2026
 NUMPY_LAUNCH: Any = np.datetime64(LAUNCH)
 DATE_RANGE: Any = (LAUNCH, 3.0)
 BY_DATE = Tooltip(x_fmt=lambda s: datetime.fromtimestamp(s, UTC).strftime("%Y-%m-%d %H:%M:%S"))
@@ -76,6 +77,23 @@ def _band(start, end):
         color=None,
         opacity=0.12,
     )
+
+
+def _inside(svg):
+    """Return what one <svg> holds."""
+    return re.fullmatch(r"<svg[^>]*>(.*)</svg>", svg, re.DOTALL)[1]  # ty: ignore[not-subscriptable]
+
+
+def _size(svg):
+    """Return the top and height of the canvas, and the tooltip data."""
+    top, height = re.findall(r'viewBox="0 (\S+) \S+ (\S+)"', svg)[0]
+    return int(top), int(height), re.findall(r'data-ct-tooltip="([^"]*)"', svg)
+
+
+def _legend(svg):
+    """Return the name and colour of each legend entry, and the number of rows."""
+    entries = re.findall(r'<rect [^>]*fill="([^"]*)"/><text [^>]*y="([^"]*)"[^>]*>([^<]*)<', svg)
+    return [(name, color) for color, _, name in entries], len({y for _, y, _ in entries})
 
 
 def _trace(x, y=Y, lower=LO, upper=HI, color="#111111", show_ribbon=True, label=""):
@@ -436,6 +454,23 @@ MIXED = [1.0, date(2026, 1, 1)]
             ),
             r"^Trend annotation position datetime\.date\(2026, 3, 1\)",
         ),
+        (
+            lambda: sparkline_bar(MONTHS, Y, axis_fmt=DateAxis()),
+            r"^sparkline_bar: axis_fmt .*show_axis=True",
+        ),
+        (lambda: _multi(axis_fmt=DateAxis()), r"^sparkline_multi: axis_fmt .*show_axis=True"),
+        (
+            lambda: sparkline_bar(MONTHS, Y, show_axis=True, axis_fmt=TEXT),
+            r"^sparkline_bar: axis_fmt must be callable",
+        ),
+        (
+            lambda: _multi(show_axis=True, show_y_axis=True, width=60),
+            r"^sparkline_multi horizontal projection span .*increase width",
+        ),
+        (
+            lambda: sparkline_multi([_trace(MONTHS), _trace(MONTHS, label=YEAR)], show_axis=True),
+            r"^sparkline_multi: traces\[1\]\.label must be a str, got int",
+        ),
     ],
 )
 def test_refused(call, message):
@@ -562,6 +597,155 @@ def test_multi_matches_the_table(bounds):
     )
     named = {"lower": "lo", "upper": "hi"} if bounds else {}
     assert _multi(show_endpoint=False, **named) == _plot(table.as_raw_html())
+
+
+@pytest.mark.parametrize(
+    ("x", "options", "by_hand"),
+    [
+        (MONTHS, {}, {}),
+        ([0, 1, 2, 3], {}, {"x_domain": (0, 3)}),
+        (MONTHS, {}, {"fmt": Number(compact=True)}),
+        (
+            MONTHS,
+            {"show_y_axis": True, "domain": (0.5, 2.5), "fmt": Number(decimals=4)},
+            {"y_axis_domain": (0.5, 2.5), "y_axis_fmt": Number(decimals=4)},
+        ),
+        (MONTHS, {"show_endpoint": False}, {"show_endpoint": False}),
+        (
+            MONTHS,
+            {"annotations": [_rule(date(2026, 6, 1))]},
+            {"x_domain": (MONTHS[0], date(2026, 6, 1))},
+        ),
+        (MONTHS, {"domain": (1.1, 1.5)}, {}),
+    ],
+    ids=["dates", "numbers", "axis-fmt", "y-axis", "no-endpoint", "marker", "clipped"],
+)
+def test_own_axis_matches_the_separate_one(x, options, by_hand):
+    size: dict[str, Any] = {"width": 300, "inset": 5, "endpoint_width": 60}
+    axis = sparkline_axis(
+        **{
+            "x_domain": (MONTHS[0], MONTHS[-1]),
+            "fmt": DateAxis() if x is MONTHS else Number(),
+            "theme": DEFAULT,
+        }
+        | size
+        | by_hand
+    )
+    given: dict[str, Any] = size | {"height": 40, "tooltip": Tooltip()} | options
+
+    def bar(**axis_options):
+        return sparkline_bar(x, Y, LO, HI, **given, **axis_options)
+
+    def multi(**axis_options):
+        return sparkline_multi([_trace(x), _trace(x, HI)], **given, **axis_options)
+
+    for draw in (bar, multi):
+        plot, drawn = draw(), draw(show_axis=True, axis_fmt=by_hand.get("fmt"))
+        assert drawn.endswith(f'<g transform="translate(0, 40.00)">{_inside(axis)}</g></svg>')
+        assert _inside(plot) in drawn
+        # Unnamed lines have no legend, so the canvas only grows downwards.
+        assert _size(drawn) == (0, 40 + _size(axis)[1], _size(plot)[2])
+
+
+def test_clipped_lines_stay_in_the_plot_without_an_id():
+    options: dict[str, Any] = {"domain": (1.1, 1.5), "height": 60}
+    frame = (
+        '<svg width="220" height="60" style="width:220px;height:60px;overflow:hidden">'
+        f"{_inside(_multi(**options))}</svg>"
+    )
+    assert frame in _multi(show_axis=True, **options)
+
+
+COLORS = [DEFAULT.series_color(index) for index in range(3)]
+LONG_NAMES = ["One-page checkout", "Two-page checkout", "Checkout with a saved card", "Old"]
+
+
+def _named(*names, y=Y):
+    """Return one line per name."""
+    colors = ("#111111", "#222222", "#333333", "#444444")
+    return [
+        _trace(MONTHS, y, color=color, label=name)
+        for name, color in zip(names, colors, strict=False)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("draw", "names", "colors", "rows"),
+    [
+        (_multi, ["control", "variant"], COLORS[:2], 1),
+        (
+            lambda **axis: _multi(series_colors={"variant": "#112233"}, **axis),
+            ["control", "variant"],
+            [COLORS[0], "#112233"],
+            1,
+        ),
+        (
+            lambda **axis: _multi(
+                [*ARMS, *({**row, "arm": "empty", "rate": None} for row in ARMS[::2])], **axis
+            ),
+            ["control", "variant"],
+            [COLORS[0], COLORS[2]],
+            1,
+        ),
+        (
+            lambda **axis: sparkline_multi(_named(*LONG_NAMES), **axis),
+            LONG_NAMES,
+            ["#111111", "#222222", "#333333", "#444444"],
+            3,
+        ),
+        (
+            lambda **axis: sparkline_multi(_named("B" * 80, "A&B"), **axis),
+            ["B" * 36 + "\u2026", "A&amp;B"],
+            ["#111111", "#222222"],
+            2,
+        ),
+        (
+            lambda **axis: sparkline_multi(_named("測" * 40, "結帳" * 6, "🚀" * 12), **axis),
+            ["測" * 18 + "\u2026", "結帳" * 6, "🚀" * 12],
+            ["#111111", "#222222", "#333333"],
+            3,
+        ),
+        (lambda **axis: sparkline_multi(_named("", "b"), **axis), ["b"], ["#222222"], 1),
+        (lambda **axis: sparkline_multi(_named("a"), **axis), [], [], 0),
+        (
+            lambda **axis: sparkline_multi(
+                [*_named("a"), _trace(MONTHS, [None] * 4, label="b")], **axis
+            ),
+            [],
+            [],
+            0,
+        ),
+    ],
+    ids=[
+        "frame",
+        "colors",
+        "missing",
+        "wraps",
+        "too-wide",
+        "wide-letters",
+        "unnamed",
+        "one",
+        "one-drawn",
+    ],
+)
+def test_own_legend(draw, names, colors, rows):
+    axis = sparkline_axis(x_domain=(MONTHS[0], MONTHS[-1]), fmt=DateAxis(), theme=DEFAULT)
+    for tooltip in (None, Tooltip()):
+        plot, drawn = draw(tooltip=tooltip), draw(tooltip=tooltip, show_axis=True)
+        assert _legend(drawn) == (list(zip(names, colors, strict=True)), rows)
+        assert _inside(plot) in drawn
+        top, height, _ = _size(drawn)
+        assert (top < 0) == bool(rows)
+        assert height == -top + 30 + _size(axis)[1]
+
+
+def test_nothing_to_draw_has_no_axis_or_legend():
+    empty = _named("a", "b", y=[None] * 4)
+    for tooltip in (None, Tooltip()):
+        assert sparkline_multi(empty, show_axis=True, tooltip=tooltip) == sparkline_multi(
+            empty, tooltip=tooltip
+        )
+    assert sparkline_bar([], [], show_axis=True) == sparkline_bar([], [])
 
 
 def test_frame_edges():
