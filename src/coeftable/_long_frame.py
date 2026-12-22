@@ -66,6 +66,9 @@ def _first_missing(column: nw.Series[Any]) -> int | None:
     The values are checked as well as the null mask, which leaves out NaN and any null
     held in the categories of a dictionary-encoded column.
     """
+    if column.dtype == nw.Categorical:
+        # Decoded, so each library marks its own nulls (pandas hands back pd.NA here).
+        column = nw.new_series(column.name, column.to_list(), backend=column.implementation)
     cells = zip(column.is_null().to_list(), column.to_list(), strict=True)
     return next((row for row, (null, key) in enumerate(cells) if null or is_missing(key)), None)
 

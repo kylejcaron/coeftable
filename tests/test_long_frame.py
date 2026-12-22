@@ -212,6 +212,18 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
             r"label.*missing",
         ),
         (
+            pd.DataFrame(
+                ROWS
+                | {
+                    "driver": pd.arrays.ArrowExtensionArray(
+                        pa.array(["a", None, "c"]).dictionary_encode("encode")
+                    )
+                }
+            ),
+            BY_VALUE,
+            r"label.*missing",
+        ),
+        (
             pa.table(
                 {
                     "driver": ["Traffic", "Traffic"],
