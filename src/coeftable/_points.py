@@ -79,16 +79,24 @@ def _refuse_date(value: object, label: str, *, axis: str, name: str) -> None:
 
 
 def _refuse_dates(
-    annotations: Sequence[ResolvedAnnotation], *, axes: Sequence[str], name: str
+    annotations: Sequence[ResolvedAnnotation],
+    *,
+    axes: Sequence[str],
+    name: str,
+    numpy_x: bool = False,
 ) -> None:
     for index, mark in enumerate(annotations):
         if mark.axis not in axes:
             continue
         for field, value in _coordinates(mark):
+            if numpy_x and mark.axis == "x" and is_numpy_time(type(value)):
+                continue
             _refuse_date(value, f"annotations[{index}].{field}", axis=mark.axis, name=name)
 
 
-def refuse_date_marks(annotations: Sequence[ResolvedAnnotation], *, name: str) -> None:
+def refuse_date_marks(
+    annotations: Sequence[ResolvedAnnotation], *, name: str, numpy_x: bool = False
+) -> None:
     """Refuse markers at dates on a plot whose axes take only numbers.
 
     Parameters
@@ -97,13 +105,15 @@ def refuse_date_marks(annotations: Sequence[ResolvedAnnotation], *, name: str) -
         The plot's markers.
     name
         The surface to name in errors.
+    numpy_x
+        Whether the x-axis itself holds numpy times, so that markers on it may too.
 
     Raises
     ------
     SpecError
         When any marker position is a date.
     """
-    _refuse_dates(annotations, axes=("x", "y"), name=name)
+    _refuse_dates(annotations, axes=("x", "y"), name=name, numpy_x=numpy_x)
 
 
 def refuse_date_range(domain: tuple[float, float] | None, ref: float | None, *, name: str) -> None:

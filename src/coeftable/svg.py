@@ -1138,7 +1138,8 @@ def forest_bar(
     theme
         Supplies axis and surface colours.
     annotations
-        Resolved x-axis rules and bands rendered around the existing bar, at numbers.
+        Resolved x-axis rules and bands rendered around the existing bar, at
+        numbers, or at numpy times when `domain` holds numpy times.
     width, height, bar_height, inset
         Geometry in pixels.
     margin
@@ -1153,9 +1154,7 @@ def forest_bar(
     """
     annotations = tuple(annotations)
     low, high = domain
-    # A forest whose own range is numpy times draws markers at numpy times.
-    if not is_numpy_time(type(low)):
-        refuse_date_marks(annotations, name="forest_bar")
+    refuse_date_marks(annotations, name="forest_bar", numpy_x=is_numpy_time(type(low)))
     extras = _tooltip_extras(tooltip, tooltip_values, size=1)
     plot_width = width - 2 * margin
     inner_project = _projector(domain, plot_width, inset)
