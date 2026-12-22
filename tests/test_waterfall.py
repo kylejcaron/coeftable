@@ -277,9 +277,9 @@ def test_tiny_draws():
 @pytest.mark.parametrize(
     ("build", "match"),
     [
-        pytest.param(lambda: layout_waterfall([], fmt=FMT), "entries", id="no-steps"),
+        pytest.param(lambda: layout_waterfall([], fmt=FMT), "data", id="no-steps"),
         pytest.param(
-            lambda: layout_waterfall([Subtotal("x")], fmt=FMT), "entries", id="only-subtotal"
+            lambda: layout_waterfall([Subtotal("x")], fmt=FMT), "data", id="only-subtotal"
         ),
         pytest.param(lambda: Step("a", math.nan), "value", id="nan-value"),
         pytest.param(
@@ -337,7 +337,7 @@ def test_tiny_draws():
         ),
         pytest.param(
             lambda: layout_waterfall([Step("a", 1.0), Subtotal("s")], fmt=FMT),
-            "entries",
+            "data",
             id="subtotal-last",
         ),
     ],

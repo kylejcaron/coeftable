@@ -549,12 +549,12 @@ def layout_waterfall(
     items = tuple(entries)
     for index, item in enumerate(items):
         if not isinstance(item, (Step, Subtotal)):
-            raise SpecError(f"entries[{index}] must be a Step or Subtotal")
+            raise SpecError(f"data[{index}] must be a Step or Subtotal")
     steps = [item for item in items if isinstance(item, Step)]
     if not steps:
-        raise SpecError("entries must contain at least one Step")
+        raise SpecError("data must contain at least one Step")
     if isinstance(items[-1], Subtotal):
-        raise SpecError("entries must not end with a Subtotal; the total closes the chart")
+        raise SpecError("data must not end with a Subtotal; the total closes the chart")
     _validate_options(
         has_subtotal=len(steps) != len(items),
         order=order,
