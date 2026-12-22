@@ -12,7 +12,7 @@ from typing import Any, Literal, NamedTuple
 from narwhals.typing import IntoDataFrame
 
 from coeftable._long_frame import step_inputs
-from coeftable._svg_layout import _MIN_LABEL_GAP, _clip_label, _text_width
+from coeftable._svg_layout import _MIN_LABEL_GAP, _axis_projector, _clip_label, _text_width
 from coeftable.errors import SpecError
 from coeftable.format import Format, Number, Percent, _formatted, _signed
 from coeftable.svg import (
@@ -140,13 +140,6 @@ def _gross_text(bar: Bar, fmt: Format) -> str | None:
 def _reach(bar: Bar) -> tuple[float, float]:
     values = (bar.start, bar.end, *(bar.interval or ()))
     return min(values), max(values)
-
-
-def _projector(domain: tuple[float, float], near: float, far: float) -> Callable[[float], float]:
-    """Map the domain's low bound to pixel `near` and its high bound to `far`."""
-    low, high = domain
-    scale = (far - near) / (high - low)
-    return lambda value: near + (value - low) * scale
 
 
 def _clamp(value: float, domain: tuple[float, float]) -> float:
@@ -434,7 +427,7 @@ def _bottom_axis(
     width: int,
 ) -> list[str]:
     """Draw a horizontal waterfall's value axis at `y`, from `left` to `right`."""
-    project = _projector(domain, left, right)
+    project = _axis_projector(domain, left, right)
     low, high = domain
     parts = [
         f'<line class="ct-wf-axis" x1="{project(low):.2f}" y1="{y:.2f}" '
@@ -476,7 +469,7 @@ def _gutter_ticks(
 
     `fits` tells whether a gutter of the given width leaves the columns room for values.
     """
-    project = _projector(domain, bottom, top)
+    project = _axis_projector(domain, bottom, top)
     # Tick labels stay whole within a quarter of the width: keep every k-th tick until
     # they fit, down to the two end ticks.
     tick_room = width / 4 - _COLUMN_GAP
@@ -559,7 +552,7 @@ def _horizontal(
     right = width - value_col - pad_high
     domain = layout.domain
     low, high = domain
-    project = _projector(domain, left, right)
+    project = _axis_projector(domain, left, right)
     rows_bottom = count * pitch
     centres = [(index + 0.5) * pitch for index in range(count)]
 
@@ -692,7 +685,7 @@ def _vertical(
         )
     domain = layout.domain
     low, high = domain
-    project = _projector(domain, bottom, top)
+    project = _axis_projector(domain, bottom, top)
     needed = max(
         _text_width(_value_text(bar, fmt, level=level, room=0.0), _LABEL_FONT) for bar in bars
     )

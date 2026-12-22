@@ -65,6 +65,18 @@ def _projector(
     return project
 
 
+def _axis_projector(
+    domain: tuple[float, float], near: float, far: float
+) -> Callable[[float], float]:
+    """Map the domain's low bound to pixel `near` and its high bound to `far`.
+
+    For a waterfall's value axis, which runs along x or up y and is never empty.
+    """
+    low, high = domain
+    scale = (far - near) / (high - low)
+    return lambda value: near + (value - low) * scale
+
+
 def _legend_places(
     entries: Iterable[tuple[float, int]], *, left: float, right: float
 ) -> list[tuple[int, float]]:

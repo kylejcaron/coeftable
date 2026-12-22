@@ -16,7 +16,7 @@ from narwhals.typing import IntoDataFrame
 from coeftable._columns import _period_texts
 from coeftable._long_frame import grouped_step_inputs
 from coeftable._ranges import series_color
-from coeftable._svg_layout import _LEGEND_GAP, _legend_places, _text_width
+from coeftable._svg_layout import _LEGEND_GAP, _axis_projector, _legend_places, _text_width
 from coeftable._waterfall_svg import (
     _AXIS_HEIGHT,
     _BAR_THICKNESS,
@@ -47,7 +47,6 @@ from coeftable._waterfall_svg import (
     _label_style,
     _left_axis,
     _line,
-    _projector,
     _reach,
     _row_bar,
     _side_columns,
@@ -303,7 +302,7 @@ def _grouped_rows(
                 f"{groups} groups need at least {_MIN_SLOT:g} px each"
             )
     thickness = int(slot) - _BAR_GAP
-    project = _projector(domain, left, right)
+    project = _axis_projector(domain, left, right)
     bottom = top + count * pitch
     centres = [top + (index + 0.5) * pitch for index in range(count)]
     offsets = [(group - (groups - 1) / 2) * slot for group in range(groups)]
@@ -407,7 +406,7 @@ def _grouped_columns(
             'use orientation="horizontal"'
         )
     thickness = max(int(value_room), 1)
-    project = _projector(domain, bottom, top)
+    project = _axis_projector(domain, bottom, top)
     centres = [gutter + (index + 0.5) * column for index in range(count)]
     offsets = [(group - (groups - 1) / 2) * slot for group in range(groups)]
 
