@@ -48,7 +48,7 @@ from coeftable.graph.driver_tree import (
 from coeftable.graph.honesty import _percent, endpoint_interval, log_ratio
 from coeftable.graph.timeline import default_period_label
 from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
-from coeftable.tooltips import Tooltip, TooltipValues
+from coeftable.tooltips import Tooltip, TooltipValues, _match_by_name
 from coeftable.waterfall import Level, Step, Subtotal, _draws, layout_waterfall
 
 type Units = Literal["percent", "absolute", "level"]
@@ -392,7 +392,15 @@ def _tooltip_inputs(
     breakout: Breakout,
 ) -> tuple[Tooltip | None, tuple[TooltipValues, ...]]:
     """Return the renderer's tooltip and extras; each child's own change leads the caller's."""
-    extras = _canonical(tooltip_values, name="DriverWaterfall.tooltip_values")
+    extras = _match_by_name(
+        cast(
+            tuple[TooltipValues, ...],
+            _canonical(tooltip_values, name="DriverWaterfall.tooltip_values"),
+        ),
+        breakout.children,
+        surface="DriverWaterfall",
+        what=f"children of breakout {breakout.key!r}",
+    )
     size = len(breakout.children)
     for index, extra in enumerate(extras):
         if not isinstance(extra, TooltipValues) or len(extra.values) != size:
@@ -400,10 +408,9 @@ def _tooltip_inputs(
                 f"DriverWaterfall.tooltip_values[{index}] must be TooltipValues with one "
                 f"value per child of breakout {breakout.key!r} ({size})"
             )
-    caller = cast(tuple[TooltipValues, ...], extras)
     if tooltip is None:
         # The renderer refuses extras without a tooltip.
-        return None, caller
+        return None, tuple(extras)
     if tooltip.fields:
         raise SpecError(
             "DriverWaterfall.tooltip cannot have fields; pass tooltip_values with one value "
@@ -411,7 +418,7 @@ def _tooltip_inputs(
         )
     if tooltip.value_label == "Value":  # `Tooltip`'s default: name what the bars are
         tooltip = replace(tooltip, value_label="Contribution")
-    return tooltip, (TooltipValues("Own change", bridge.own_changes), *caller)
+    return tooltip, (TooltipValues("Own change", bridge.own_changes), *extras)
 
 
 def DriverWaterfall(  # noqa: PLR0913
@@ -547,8 +554,10 @@ def DriverWaterfall(  # noqa: PLR0913
         primary value is labelled ``"Contribution"`` unless ``value_label`` is set. It cannot
         have ``fields``; use `tooltip_values`.
     tooltip_values
-        Extra measures, one value per child of `breakout`; requires `tooltip`. A list even
-        when `series` is a dataframe.
+        Extra measures; requires `tooltip`. Each holds a mapping of child id to value with
+        every child of `breakout` and nothing else, or one value per child in its order.
+        From a dataframe in any row order, use
+        ``TooltipValues("Owner", dict(zip(info["metric"], info["owner"])))``.
     theme, chrome
         Colours and card chrome.
     width

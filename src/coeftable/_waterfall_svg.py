@@ -29,7 +29,7 @@ from coeftable.svg import (
     _tooltip_extras,
 )
 from coeftable.theme import DEFAULT, Direction, Theme
-from coeftable.tooltips import Tooltip, TooltipValues
+from coeftable.tooltips import Tooltip, TooltipValues, _match_by_name
 from coeftable.waterfall import (
     Bar,
     BarKind,
@@ -838,6 +838,8 @@ def _check_frame(orientation: object, height: object) -> None:
 def _emitter_layout(
     data: Sequence[Step | Subtotal],
     *,
+    name: str,
+    tooltip_values: Sequence[TooltipValues],
     observed_total: float | None,
     residual_label: str,
     total_interval: tuple[float, float] | None,
@@ -852,8 +854,11 @@ def _emitter_layout(
     direction: Direction,
     domain: tuple[float, float] | None,
     height: int | None,
-) -> WaterfallLayout:
-    """Validate the emitter's own options and lay out its entries."""
+) -> tuple[WaterfallLayout, Sequence[TooltipValues]]:
+    """Validate the emitter's own options, lay out its entries and order their extras.
+
+    `name` is the surface to name when extras given by name do not fit the steps.
+    """
     _check_frame(orientation, height)
     if observed_total is not None and (
         isinstance(observed_total, bool) or not isinstance(observed_total, Real)
@@ -863,8 +868,9 @@ def _emitter_layout(
         raise SpecError(f"fmt must be callable, got {type(fmt).__name__}")
     if isinstance(data, (str, bytes)) or not isinstance(data, Iterable):
         raise SpecError("data must be a sequence of Step or Subtotal entries")
-    return layout_waterfall(
-        tuple(data),
+    entries = tuple(data)
+    layout = layout_waterfall(
+        entries,
         fmt=fmt,
         observed_total=observed_total,
         residual_label=residual_label,
@@ -878,6 +884,8 @@ def _emitter_layout(
         direction=direction,
         domain=domain,
     )
+    labels = [entry.label for entry in entries if isinstance(entry, Step)]
+    return layout, _match_by_name(tooltip_values, labels, surface=name, what="steps")
 
 
 def waterfall(  # noqa: PLR0913
@@ -976,8 +984,9 @@ def waterfall(  # noqa: PLR0913
         a fold's members, and `tooltip_values`. Its `fields` name dataframe columns and
         need one row per step.
     tooltip_values
-        Extra measures, one value per `Step` in input order, shown after the tooltip's
-        fields; they stay with their step through ordering. Requires `tooltip`.
+        Extra measures, shown after the tooltip's fields: one value per `Step` in input
+        order, or a mapping of step label to value. They stay with their step through
+        ordering. Requires `tooltip`.
 
     Returns
     -------
@@ -1003,8 +1012,10 @@ def waterfall(  # noqa: PLR0913
         tooltip=tooltip,
         tooltip_values=tooltip_values,
     )
-    layout = _emitter_layout(
+    layout, extras = _emitter_layout(
         inputs.data,
+        name="waterfall",
+        tooltip_values=inputs.tooltip_values,
         observed_total=observed_total,
         residual_label=residual_label,
         total_interval=total_interval,
@@ -1028,5 +1039,5 @@ def waterfall(  # noqa: PLR0913
         width=width,
         height=height,
         tooltip=inputs.tooltip,
-        tooltip_values=inputs.tooltip_values,
+        tooltip_values=extras,
     )

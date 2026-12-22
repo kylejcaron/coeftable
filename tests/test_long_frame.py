@@ -165,6 +165,30 @@ def test_absent_column_refused(surface, frame, value, match):
 
 BY_VALUE = {"label": "driver", "value": "pp"}
 BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
+OWNERS = {"Traffic": "Ana", "Conversion rate": "Ben", "Avg order value": None}
+
+
+def _owners(values: Any) -> dict[str, Any]:
+    return {"tooltip": Tooltip(), "tooltip_values": [TooltipValues("Owner", values)]}
+
+
+@pytest.mark.parametrize("surface", [waterfall, Waterfall])
+@pytest.mark.parametrize(
+    ("data", "keywords", "labels"),
+    [
+        ([STEPS[0], Subtotal("Visits"), *STEPS[1:]], {}, ROWS["driver"]),
+        # Smallest step first, so sorting has to move the values too.
+        (_rows().reverse(), BY_VALUE | {"order": "magnitude"}, ROWS["driver"][::-1]),
+        (pl.DataFrame(_draw_rows()), BY_DRAW, list(DRAWS)),
+    ],
+    ids=["list", "value-by-magnitude", "samples"],
+)
+def test_tooltip_values_match_steps_by_name(surface, data, keywords, labels):
+    by_name = {label: OWNERS[label] for label in reversed(labels)}
+    in_order = [OWNERS[label] for label in labels]
+    assert surface(data, **keywords, **_owners(by_name)) == surface(
+        data, **keywords, **_owners(in_order)
+    )
 
 
 @pytest.mark.parametrize("surface", [waterfall, Waterfall])
@@ -260,6 +284,21 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
         (pl.DataFrame(_draw_rows()), BY_DRAW | {"tooltip": OWN}, r"fields.*value"),
         (_unchecked(pl.LazyFrame(ROWS)), BY_VALUE, r"collect"),
         (_rows().clear(), BY_VALUE, r"no rows"),
+        (
+            pl.DataFrame(_draw_rows()),
+            BY_DRAW | _owners({"Conversion rate": "Ben"}),
+            r"tooltip_values\['Owner'\] is missing \['Traffic'\]$",
+        ),
+        (
+            _rows(),
+            BY_VALUE | _owners(OWNERS | {"Returns": "Cy"}),
+            r"tooltip_values\['Owner'\] names \['Returns'\], which are not steps",
+        ),
+        (
+            [Step("Traffic", 1.0), Step("Traffic", 2.0)],
+            _owners({"Traffic": "Ana"}),
+            r"tooltip_values\['Owner'\].*\['Traffic'\].*more than once.*sequence",
+        ),
     ],
     ids=[
         "list-label",
@@ -294,6 +333,9 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
         "fields-with-samples",
         "lazy",
         "empty",
+        "tooltip-value-missing",
+        "tooltip-value-unknown",
+        "tooltip-values-repeated-step",
     ],
 )
 def test_steps_refused(surface, data, keywords, match):
@@ -713,6 +755,11 @@ NO_COLUMNS = {"metric": None, "value": None}
             r"DriverTree\.series.*2 periods.*at least 3",
         ),
         (_refused_levels(tooltip=OWN), r"DriverWaterfall\.tooltip.*fields.*tooltip_values"),
+        (
+            _refused_levels(**_owners({"aovv": "Ana", "conversion": "Ben", "sessions": "Cy"})),
+            r"^DriverWaterfall\.tooltip_values\['Owner'\] is missing \['aov'\] and names "
+            r"\['aovv'\], which are not children of breakout 'funnel'$",
+        ),
         (_refused_levels(intervals=pl.DataFrame({"a": [1]})), r"intervals must be a mapping"),
         (_refused_levels(_level_frame([None, "2026-Q2", "2026-Q3"])), r"period.*missing"),
         (
@@ -757,6 +804,7 @@ NO_COLUMNS = {"metric": None, "value": None}
         "samples-without-a-child",
         "too-few-periods",
         "tooltip-fields",
+        "tooltip-value-misspelled",
         "intervals-frame",
         "null-period",
         "null-level",
