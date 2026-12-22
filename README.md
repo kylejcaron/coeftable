@@ -765,9 +765,11 @@ bootstrap replicate in every step. With a dataframe, coeftable matches rows
 by draw id and refuses a missing or repeated id; with lists it can check only
 that every step has the same number of draws. Neither shows that equal ids or
 positions mean the same joint draw, and independently sampled draws give a
-plausible-looking but wrong total interval. The total's interval comes from
-per-draw totals rather than from combining step intervals, because steps are
-usually correlated. Bars are means rather than medians because medians do not
+plausible-looking but wrong total interval. If you have draws of the metrics'
+levels rather than of the contributions, use
+[`DriverWaterfall`](#from-a-driver-tree-experimental), which computes the
+contributions. The total's interval comes from per-draw totals rather than from
+combining step intervals, because steps are usually correlated. Bars are means rather than medians because medians do not
 add up, so median bars would not chain to the total.
 
 **Narrower scope.** There is no `CoefTable` waterfall column: each bar starts
@@ -781,8 +783,8 @@ built in. Tooltips are covered under [Inspect plot values](#inspect-plot-values)
 
 `coeftable.graph.DriverWaterfall` draws one breakout of a
 [driver tree](#driver-tree-reports-experimental) as a waterfall card. It takes
-`DriverTree`'s `series`, `titles`, `fmt` and `x`, plus one parent and one
-`Breakout`, and bridges the first period to the last, so two periods are
+`DriverTree`'s `series`, `titles`, `fmt`, `x`, `metric` and `value`, plus one
+parent and one `Breakout`, and bridges the first period to the last, so two periods are
 enough (filter the rows to bridge another pair):
 
 ```python
@@ -871,8 +873,9 @@ off).
 
 `intervals={"sessions": (2.1, 5.8)}` adds whiskers per child, in `units`; a
 child with an interval is coloured by it, and one without keeps the tree's
-colour. It is always a mapping; from a dataframe with one row per child, build
-it with `dict(zip(df["metric"], zip(df["lo"], df["hi"])))`.
+colour. It is always a mapping; from a pandas or polars dataframe with one row
+per child, build it with `dict(zip(df["metric"], zip(df["lo"], df["hi"])))`.
+For pyarrow, add `.to_pylist()` to each column.
 
 `samples=` takes [joint draws](#waterfall-plots) of the first and last level
 of the parent and every child. With a dataframe, pass a second one with the
@@ -1380,7 +1383,8 @@ Tick labels on the strip, each event pin's trailing period text, and every
 card's own sparkline x axis all come from one callable, `period_label`. With a
 dataframe it receives the period's own value and defaults to that value's
 text, such as `2026-03-09` above; `period_label=lambda d: f"{d:%b %d}"` shows
-`Mar 09` instead. With a mapping it receives the coordinate from `x` and
+`Mar 09` instead. That style works for dates and timestamps; a pandas `Period`
+needs `period_label=lambda d: d.strftime("%b %Y")`. With a mapping it receives the coordinate from `x` and
 defaults to `coeftable.graph.timeline.default_period_label` (`W1`, `W2`, ...
 counted from zero); pass, for example, `period_label=lambda i: f"M{int(i) + 1}"`
 for monthly data.
@@ -1434,25 +1438,28 @@ metrics are ignored. The period column decides the order:
 | Dates, timestamps, pandas periods | By time; a hole is refused |
 | Numbers | Ascending |
 | Ordered categories (polars `Enum`, pandas ordered `Categorical`) | Category order |
-| Year-first text, all in one format and length, such as `2026-Q1`, `2026/03` or `20260301` | By time |
-| Other text, such as month names | Row order |
+| Year-first text, such as `2026-Q1`, `2026/03` or `20260301`: a 19xx or 20xx year followed only by digits, `Q` or `W`, and the separators `-` `/` `:` `.` `T` or space, all in one format and length. A final `Z` is allowed | By time |
+| Other text, such as month names (also `2026-Jan`), half-years (`2026-H1`), times with a UTC offset (`+00:00`) and day-first dates (`20012026`) | Row order |
 
-**Sort other text by time before you pass it**, or use a date or an ordered
-category. Text in the wrong order can draw the bridge backwards, showing
+**Convert other text to a date or timestamp**, use an ordered category, or sort
+the rows by time before you pass them. Text in the wrong order can draw the bridge backwards, showing
 increases as decreases. Shuffled rows are usually refused, because every
 metric must list its periods in the same order, but a wrong order shared by
 every metric goes unnoticed. A pandas `groupby` produces one: it sorts month
 names alphabetically, putting `Feb` before `Jan`.
 
 Dates have a hole when their longest gap is more than 1.5 times the shortest.
-Daily data without weekends therefore needs a text or number period column,
-which treats the days as consecutive; in polars,
-`pl.col("day").dt.to_string("%Y-%m-%d")` gives one. No other kind of column can
+Daily data without weekends, including pandas business-day periods
+(`freq="B"`), therefore needs a text or number period column, which treats the
+days as consecutive: `df["day"].astype(str)` in pandas, or
+`pl.col("day").dt.to_string("%Y-%m-%d")` in polars. No other kind of column can
 reveal a period that is missing for every metric.
 
 To pass plain numbers instead, make `series` a mapping of node id to levels,
-such as `{"revenue": [1000.0, 1071.0], ...}`, set `x` to evenly spaced
-coordinates such as `[0, 1]`, and leave out `metric` and `value`.
+such as `{"revenue": [1000.0, 1071.0, 1144.0], ...}`, set `x` to evenly spaced
+coordinates such as `[0, 1, 2]`, and leave out `metric` and `value`.
+`DriverWaterfall` needs at least two periods and `DriverTree` three, in either
+form.
 
 ## Staged event flows (experimental)
 
