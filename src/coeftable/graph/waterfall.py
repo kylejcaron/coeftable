@@ -405,6 +405,11 @@ def _tooltip_inputs(
     if tooltip is None:
         # The renderer refuses extras without a tooltip.
         return None, caller
+    if tooltip.fields:
+        raise SpecError(
+            "DriverWaterfall.tooltip cannot have fields; pass tooltip_values with one value "
+            "per child of the breakout"
+        )
     if tooltip.value_label == "Value":  # `Tooltip`'s default: name what the bars are
         tooltip = replace(tooltip, value_label="Contribution")
     return tooltip, (TooltipValues("Own change", bridge.own_changes), *caller)
@@ -535,7 +540,8 @@ def DriverWaterfall(  # noqa: PLR0913
         of the zone's name.
     tooltip
         Attach bar inspection. Each step lists its child's own percent change; the
-        primary value is labelled ``"Contribution"`` unless ``value_label`` is set.
+        primary value is labelled ``"Contribution"`` unless ``value_label`` is set. It cannot
+        have ``fields``; use `tooltip_values`.
     tooltip_values
         Extra measures, one value per child of `breakout`; requires `tooltip`. A list even
         when `series` is a dataframe.
@@ -583,6 +589,7 @@ def DriverWaterfall(  # noqa: PLR0913
         x,
         name="DriverWaterfall",
         nodes=(parent, *breakout.children),
+        minimum=2,
         metric=metric,
         value=value,
         period_label=period_label,

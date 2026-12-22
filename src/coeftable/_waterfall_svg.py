@@ -910,6 +910,10 @@ def waterfall(  # noqa: PLR0913
 ) -> str:
     """Render a waterfall: each step a floating bar from the running total, then the total.
 
+    With a dataframe ``df`` that has one row per step::
+
+        waterfall(df, label="driver", value="contribution")
+
     Parameters
     ----------
     data

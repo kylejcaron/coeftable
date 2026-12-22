@@ -1248,6 +1248,7 @@ def DriverTree(
         x,
         name="DriverTree",
         nodes=topology.node_order,
+        minimum=3,
         metric=metric,
         value=value,
         period_label=period_label,

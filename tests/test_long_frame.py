@@ -158,8 +158,9 @@ def test_decimal_values_and_number_labels():
     ids=["absent", "index-level"],
 )
 def test_absent_column_refused(surface, frame, value, match):
-    with pytest.raises(ColumnNotFoundError, match=match):
+    with pytest.raises(ColumnNotFoundError, match=match) as error:
         surface(frame, label="driver", value=value)
+    assert error.value.args[0].startswith(surface.__name__)
 
 
 BY_VALUE = {"label": "driver", "value": "pp"}
@@ -193,6 +194,16 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
             pl.DataFrame([*_draw_rows(), _draw_rows()[0]]),
             BY_DRAW,
             r"Traffic.*draw.*more than once",
+        ),
+        (
+            pl.DataFrame(_draw_rows()),
+            BY_DRAW | {"draw": "draw"},
+            r'Traffic.*draw 0 more than once.*\("chain", "draw"\)',
+        ),
+        (
+            pl.DataFrame([*_draw_rows(), _draw_rows()[0]]),
+            BY_DRAW | {"draw": ("chain", "draw")},
+            r"Traffic.*more than once$",
         ),
         (
             pl.DataFrame([*_draw_rows()[:6], _draw_rows()[7]]),
@@ -244,6 +255,8 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
         (_rows(pp=[True, False, True]), BY_VALUE, r"'pp'.*numeric"),
         (_rows(), BY_VALUE | {"interval": ("hi", "lo")}, r"Traffic.*interval.*'hi', 'lo'"),
         (_rows(), BY_VALUE | {"subtotals": {"S": "nope"}}, r"nope"),
+        (_rows(), BY_VALUE | {"subtotals": ["Traffic"]}, r"subtotals must be a mapping"),
+        (pd.Series({"Traffic": 5.2}), {"label": "driver"}, r"pandas Series.*reset_index"),
         (pl.DataFrame(_draw_rows()), BY_DRAW | {"tooltip": OWN}, r"fields.*value"),
         (_unchecked(pl.LazyFrame(ROWS)), BY_VALUE, r"collect"),
         (_rows().clear(), BY_VALUE, r"no rows"),
@@ -261,6 +274,8 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
         "interval-one-end",
         "repeated-label",
         "repeated-draw",
+        "draw-repeats-across-chains",
+        "repeated-draw-in-chain",
         "missing-draw",
         "draw-only-in-second-step",
         "null-label",
@@ -274,6 +289,8 @@ BY_DRAW = {"label": "driver", "samples": "value", "draw": "id"}
         "boolean-value",
         "interval-swapped",
         "unknown-subtotal-step",
+        "subtotals-not-a-mapping",
+        "pandas-series",
         "fields-with-samples",
         "lazy",
         "empty",
@@ -444,6 +461,7 @@ ORDERED_MONTHS = pa.DictionaryArray.from_arrays([1, 0], MONTHS, ordered=True)
         (pl.Series(["2026/04", "2026/03"]), "2026/03"),
         (pl.Series(["20260401", "20260301"]), "20260301"),
         (pl.Series(["2026-04-01T00:00", "2026-03-01T00:00"]), "2026-03-01T00:00"),
+        (pl.Series(["2026-04-01T00:00Z", "2026-03-01T00:00Z"]), "2026-03-01T00:00Z"),
         (pl.Series(["12012025", "01012026"]), "12012025"),
         (pl.Series(["20122025", "20012026"]), "20122025"),
         (pl.Series(["201225", "200126"]), "201225"),
@@ -483,6 +501,7 @@ ORDERED_MONTHS = pa.DictionaryArray.from_arrays([1, 0], MONTHS, ordered=True)
         "year-slash-month",
         "compact-date",
         "timestamp-text",
+        "timestamp-text-in-utc",
         "day-first",
         "day-first-on-the-20th",
         "day-first-short-year",
@@ -677,6 +696,23 @@ NO_COLUMNS = {"metric": None, "value": None}
             _with_draws(_edited(lambda row: row | {"draw": [row["draw"]]}, _endpoint_rows())),
             r"DriverWaterfall.*'draw'.*ids",
         ),
+        (
+            _with_draws(
+                _edited(lambda row: row | {"metric": row["metric"].title()}, _endpoint_rows())
+            ),
+            r"DriverWaterfall\.samples.*metric.*no rows",
+        ),
+        (
+            _with_draws(
+                _edited(lambda row: None if _at(row, metric="aov") else row, _endpoint_rows())
+            ),
+            r"samples is missing \['aov'\]",
+        ),
+        (
+            _refused_levels(_level_frame(PERIODS[:2]), build=_driver_tree),
+            r"DriverTree\.series.*2 periods.*at least 3",
+        ),
+        (_refused_levels(tooltip=OWN), r"DriverWaterfall\.tooltip.*fields.*tooltip_values"),
         (_refused_levels(intervals=pl.DataFrame({"a": [1]})), r"intervals must be a mapping"),
         (_refused_levels(_level_frame([None, "2026-Q2", "2026-Q3"])), r"period.*missing"),
         (
@@ -717,6 +753,10 @@ NO_COLUMNS = {"metric": None, "value": None}
         "mixed-types",
         "dictionaries-disagree",
         "list-draw-ids",
+        "samples-of-other-metrics",
+        "samples-without-a-child",
+        "too-few-periods",
+        "tooltip-fields",
         "intervals-frame",
         "null-period",
         "null-level",

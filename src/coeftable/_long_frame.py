@@ -84,14 +84,17 @@ def as_frame(data: object, *, name: str) -> nw.DataFrame[Any] | None:
     return frame
 
 
-def _require_columns(frame: nw.DataFrame[Any], names: Iterable[str]) -> None:
+def _require_columns(frame: nw.DataFrame[Any], names: Iterable[str], *, name: str) -> None:
     """Refuse names that are not columns of `frame`."""
     available = frame.columns
     missing = [column for column in dict.fromkeys(names) if column not in available]
     if missing:
         index = nw.maybe_get_index(frame)
         raise missing_columns(
-            missing, available, index_names=() if index is None else tuple(index.names)
+            missing,
+            available,
+            index_names=() if index is None else tuple(index.names),
+            name=name,
         )
 
 
@@ -119,11 +122,17 @@ def _numbers(frame: nw.DataFrame[Any], column: str, *, name: str) -> list[float 
         raise SpecError(f"{name}: {error}") from error
 
 
+def _draw_columns(draw: str | tuple[str, ...] | None) -> tuple[str, ...]:
+    """Return the draw-id columns that `draw` names."""
+    return (draw,) if isinstance(draw, str) else tuple(draw or ())
+
+
 def aligned_draws[Key: Hashable](
     rows: Iterable[tuple[Key, Hashable, float]],
     *,
     name: str,
     what: str,
+    draw: Sequence[str],
     split: Callable[[Key], tuple[Hashable, str]] = lambda key: (key, ""),
 ) -> dict[Key, tuple[float, ...]]:
     """Line up every key's draws by draw id.
@@ -136,6 +145,8 @@ def aligned_draws[Key: Hashable](
         The surface to name in errors.
     what
         What a key is, for errors, e.g. ``"step"``.
+    draw
+        The columns the draw ids came from.
     split
         Returns the part of a key that errors name, and text to end the message with.
 
@@ -150,12 +161,19 @@ def aligned_draws[Key: Hashable](
         When a key repeats a draw id or lacks one that another key has.
     """
     table: dict[Key, dict[Hashable, float]] = {}
-    for key, draw, value in rows:
+    for key, draw_id, value in rows:
         cell = table.setdefault(key, {})
-        if draw in cell:
+        if draw_id in cell:
             named, where = split(key)
-            raise SpecError(f"{name}: {what} {named!r} has draw {draw!r} more than once{where}")
-        cell[draw] = value
+            hint = (
+                '; if ids repeat across chains, name both columns, e.g. draw=("chain", "draw")'
+                if len(draw) == 1
+                else ""
+            )
+            raise SpecError(
+                f"{name}: {what} {named!r} has draw {draw_id!r} more than once{where}{hint}"
+            )
+        cell[draw_id] = value
     first = next(iter(table), None)
     if first is None:
         return {}
@@ -164,15 +182,15 @@ def aligned_draws[Key: Hashable](
         if cell.keys() == reference.keys():
             continue
         for short, held, expected in ((key, cell, reference), (first, reference, cell)):
-            absent = [draw for draw in expected if draw not in held]
+            absent = [draw_id for draw_id in expected if draw_id not in held]
             if absent:
-                shown = ", ".join(repr(draw) for draw in absent[:3])
+                shown = ", ".join(repr(draw_id) for draw_id in absent[:3])
                 named, where = split(short)
                 raise SpecError(
                     f"{name}: {what} {named!r} is missing draw{'s' if len(absent) > 1 else ''} "
                     f"{shown} ({len(absent)} of {len(expected)}){where}"
                 )
-    return {key: tuple(cell[draw] for draw in reference) for key, cell in table.items()}
+    return {key: tuple(cell[draw_id] for draw_id in reference) for key, cell in table.items()}
 
 
 def _check_keywords(
@@ -299,7 +317,7 @@ def _draw_steps(
     ids, values = _draw_cells(
         frame, lambda row: f"step {labels[row]!r}", name=name, value=samples, draw=draw
     )
-    draws = aligned_draws(zip(labels, ids, values, strict=True), name=name, what="step")
+    draws = aligned_draws(zip(labels, ids, values, strict=True), name=name, what="step", draw=draw)
     try:
         return [Step(step, samples=values) for step, values in draws.items()]
     except SpecError as error:
@@ -381,7 +399,8 @@ def step_inputs(
         if used:
             raise SpecError(
                 f"{name}: {', '.join(used)} can be used only with a dataframe; "
-                "in a list, set them on the Step and Subtotal entries"
+                "in a list, set them on the Step and Subtotal entries; a pandas Series "
+                "needs `.reset_index()` first"
             )
         return StepInputs(cast("Sequence[Step | Subtotal]", data), tooltip, tooltip_values)
 
@@ -397,9 +416,9 @@ def step_inputs(
         fields=bool(fields),
     )
     label = cast(str, label)
-    draws = (draw,) if isinstance(draw, str) else tuple(draw or ())
+    draws = _draw_columns(draw)
     named = (label, value, *(interval or ()), samples, *draws, *(f.source for f in fields))
-    _require_columns(frame, (column for column in named if column is not None))
+    _require_columns(frame, (column for column in named if column is not None), name=name)
 
     names = frame.get_column(label)
     row = _first_missing(names)
@@ -443,6 +462,8 @@ def _node_rows(
     keep = [isinstance(node, str) and node in wanted for node in metrics.to_list()]
     frame = frame.filter(keep)
     names = frame.get_column(metric).to_list()
+    if not names:
+        raise SpecError(f"{name}: metric column {metric!r} has no rows for any of {list(nodes)}")
     periods = frame.get_column(x)
     row = _first_missing(periods)
     if row is not None:
@@ -597,7 +618,7 @@ def _endpoint_draws(
     draw: Sequence[str],
 ) -> dict[str, tuple[Sequence[float], Sequence[float]]]:
     """Read each node's draws in the first and last period, all matched by draw id."""
-    _require_columns(frame, (metric, x, value, *draw))
+    _require_columns(frame, (metric, x, value, *draw), name=name)
     frame, names, periods = _node_rows(frame, nodes, name=name, metric=metric, x=x)
     sampled = set(names)
     first, last = ends
@@ -624,6 +645,7 @@ def _endpoint_draws(
         zip(cells, ids, values, strict=True),
         name=name,
         what="metric",
+        draw=draw,
         split=lambda cell: (cell[0], f" at {text[cell[1]]}"),
     )
     return {node: (draws[node, first], draws[node, last]) for node in nodes if node in sampled}
@@ -655,6 +677,7 @@ def level_inputs(
     *,
     name: str,
     nodes: Sequence[str],
+    minimum: int,
     metric: str | None,
     value: str | None,
     period_label: Callable[[Any], str],
@@ -676,6 +699,8 @@ def level_inputs(
         The surface to name in errors.
     nodes
         The node ids to read. Rows of other metrics are ignored.
+    minimum
+        The fewest periods a dataframe may have.
     metric, value, draw
         Column names, as `coeftable.graph.DriverWaterfall` takes them.
     period_label
@@ -727,11 +752,14 @@ def level_inputs(
     elif not draw:
         raise SpecError(f"{name}: samples needs draw, the column or columns of draw ids")
 
-    _require_columns(frame, (x, metric, value))
+    _require_columns(frame, (x, metric, value), name=source)
     frame, names, values = _node_rows(frame, nodes, name=source, metric=metric, x=x)
-    if not names:
-        raise SpecError(f"{source}: metric column {metric!r} has no rows for any of {list(nodes)}")
     periods, by_row = _ordered_periods(frame.get_column(x), values, name=source)
+    if len(periods) < minimum:
+        raise SpecError(
+            f"{source}: period column {x!r} has {len(periods)} "
+            f"period{'s' if len(periods) > 1 else ''}; at least {minimum} are needed"
+        )
     text = dict(zip(periods, _period_texts(periods), strict=True))
     table = _node_levels(frame, names, values, text, name=source, value=value)
     if by_row:
@@ -745,7 +773,7 @@ def level_inputs(
                 )
 
     def label(position: float) -> str:
-        period = periods[min(max(int(position), 0), len(periods) - 1)]
+        period = periods[int(position)]
         return text[period] if period_label is default_label else period_label(period)
 
     return LevelInputs(
@@ -763,6 +791,6 @@ def level_inputs(
             metric=metric,
             x=x,
             value=value,
-            draw=(draw,) if isinstance(draw, str) else tuple(draw or ()),
+            draw=_draw_columns(draw),
         ),
     )

@@ -779,7 +779,11 @@ class Waterfall(Region):
     per-draw observed totals are not accepted. ``tooltip_values`` holds one value per
     `Step` and requires ``tooltip``.
 
-    ``data`` may instead be a long dataframe, read through these keywords:
+    ``data`` may instead be a long dataframe::
+
+        Waterfall(df, label="driver", value="contribution")
+
+    It is read through these keywords:
 
     - ``label``: column of step names; one row per step, or one per step and draw.
     - ``value``: column of changes; one row per step.
