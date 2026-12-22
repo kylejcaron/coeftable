@@ -1,7 +1,30 @@
+from fractions import Fraction
+
+import numpy as np
+import pandas as pd
+import polars as pl
+import pyarrow as pa
 import pytest
 
-from coeftable.dotplots import layout_dots, prepare_dots
+from coeftable.dotplots import inverse_empirical_quantile, layout_dots, prepare_dots
 from coeftable.errors import SpecError
+from coeftable.waterfall import Step
+
+
+def test_inverse_empirical_quantile_edges():
+    values = list(range(20))
+    assert inverse_empirical_quantile(values, Fraction(1, 20)) == 0
+    assert inverse_empirical_quantile(values, Fraction(1)) == 19
+    assert inverse_empirical_quantile(values, Fraction(1, 40)) == 0
+    assert inverse_empirical_quantile(values, Fraction(21, 40)) == 10
+
+
+def test_prepare_dots_unchanged():
+    for size in range(1, 31):
+        values = list(range(size))
+        for count in range(2, 11):
+            expected = tuple(values[((2 * i + 1) * size - 1) // (2 * count)] for i in range(count))
+            assert prepare_dots(samples=values, dot_count=count).quantiles == expected
 
 
 def test_empirical_midpoints_preserve_discrete_mass():
@@ -88,3 +111,18 @@ def test_partial_bins_and_reference_atoms_never_cross_or_overlap(domain, ref):
         assert (dot.value > ref) == (dot.x > project(ref))
         for other in result.dots[:i]:
             assert (dot.x - other.x) ** 2 + ((dot.level - other.level) * 7) ** 2 >= 49
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        np.array([3.0, 1.0, 2.0]),
+        pd.Series([3.0, 1.0, 2.0]),
+        pl.Series([3.0, 1.0, 2.0]),
+        pa.chunked_array([[3.0], [1.0, 2.0]]),
+    ],
+    ids=["numpy", "pandas", "polars", "pyarrow"],
+)
+def test_samples_accept_arrays_and_dataframe_columns(column):
+    assert prepare_dots(samples=column, dot_count=3).quantiles == (1.0, 2.0, 3.0)
+    assert Step("a", samples=column).samples == (3.0, 1.0, 2.0)

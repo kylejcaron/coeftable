@@ -1,10 +1,13 @@
-"""``DriverTree``: the composition root assembling every R4 cluster.
+"""``DriverTree``: a composition root assembling every R4 cluster.
 
-This is the one module in the graph package allowed to import all of its
-siblings. Honesty statistics (``honesty.py``), timeline fan-out
+This and ``waterfall.py`` (``DriverWaterfall``, which draws one of these
+decompositions as a waterfall card from the helpers below) are the graph
+package's composition roots: the modules allowed to import their siblings
+freely. Honesty statistics (``honesty.py``), timeline fan-out
 (``timeline.py``), breakout switching (``breakout.py``), and the report
-composite (``report.py``) stay mutually independent -- ``DriverTree`` is
-where their outputs meet, and nowhere else. Everything it does is glue over
+composite (``report.py``) stay mutually independent -- ``DriverTree`` and
+``DriverWaterfall`` are where their outputs meet, and nowhere else.
+``DriverTree`` is glue over
 already-public primitives: it derives a topology from ``breakouts``, applies
 the honesty thresholds from ``coeftable.graph.honesty`` per decomposition,
 formats one wire per real parent/child edge, lays every card out with the
@@ -222,8 +225,10 @@ def _format_period_count(span: float) -> str:
     return f"{span:g}"
 
 
-def _prepare_x(x: Sequence[float]) -> tuple[tuple[float, ...], tuple[float, float], float]:
-    """Canonicalize and validate `DriverTree.x`.
+def _prepare_x(
+    x: Sequence[float], *, name: str = "DriverTree.x", minimum: int = 3
+) -> tuple[tuple[float, ...], tuple[float, float], float]:
+    """Canonicalize and validate `x`, named `name` in errors, with `minimum` observations.
 
     `x` must be strictly increasing -- duplicate or descending coordinates
     would silently disconnect the right-hand endpoint label from the last
@@ -258,28 +263,28 @@ def _prepare_x(x: Sequence[float]) -> tuple[tuple[float, ...], tuple[float, floa
     approximately equal once the tolerated per-gap rounding is accounted
     for, not exactly equal.
     """
-    raw = _canonical(x, name="DriverTree.x")
-    x_values = tuple(_finite(value, name="DriverTree.x") for value in raw)
-    if len(x_values) < 3:
-        raise SpecError("DriverTree.x must have at least 3 observations")
+    raw = _canonical(x, name=name)
+    x_values = tuple(_finite(value, name=name) for value in raw)
+    if len(x_values) < minimum:
+        raise SpecError(f"{name} must have at least {minimum} observations")
     gap = x_values[1] - x_values[0]
     magnitude = max(abs(value) for value in x_values)
     for index in range(1, len(x_values)):
         previous, current = x_values[index - 1], x_values[index]
         if current <= previous:
             raise SpecError(
-                "DriverTree.x must be strictly increasing: "
+                f"{name} must be strictly increasing: "
                 f"x[{index}]={current!r} is not greater than x[{index - 1}]={previous!r}"
             )
         this_gap = current - previous
         if not math.isfinite(this_gap):
             raise SpecError(
-                "DriverTree.x gaps must be finite: "
+                f"{name} gaps must be finite: "
                 f"x[{index}] - x[{index - 1}] overflows to {this_gap!r}"
             )
         if not math.isclose(this_gap, gap, rel_tol=1e-9, abs_tol=4 * math.ulp(magnitude)):
             raise SpecError(
-                "DriverTree.x must be evenly spaced: "
+                f"{name} must be evenly spaced: "
                 f"x[{index}] - x[{index - 1}]={this_gap!r} differs from the first gap "
                 f"x[1] - x[0]={gap!r}"
             )
@@ -290,7 +295,7 @@ def _prepare_x(x: Sequence[float]) -> tuple[tuple[float, ...], tuple[float, floa
     span = x_values[-1] - x_values[0]
     if not math.isfinite(span):
         raise SpecError(
-            f"DriverTree.x spans too many orders of magnitude: x[-1] - x[0] overflows to {span!r}"
+            f"{name} spans too many orders of magnitude: x[-1] - x[0] overflows to {span!r}"
         )
     return x_values, (x_values[0], x_values[-1]), span
 
@@ -501,6 +506,44 @@ def _reserve_residual_id(
     resid_ids[resid_id] = pair
 
 
+def _identity_check(
+    parent_series: Sequence[float], children_series: Sequence[Sequence[float]], op: Op
+) -> tuple[float, bool]:
+    """Return a decomposition's identity gap and whether the identity holds.
+
+    The one place the `RESIDUAL_WARN` rule lives: the gap badge, the injected residual
+    and implied-identity scaling all key off this same combined gap, so a mismatch large
+    enough to change the scaling always surfaces a badge or residual too. Never raises
+    on a large gap; `_checked_gap` adds the `RESIDUAL_FAIL` refusal.
+    """
+    gap = combined_identity_gap(parent_series, children_series, op)
+    return gap, gap <= RESIDUAL_WARN
+
+
+def _checked_gap(
+    parent: str,
+    breakout: Breakout,
+    parent_series: Sequence[float],
+    children_series: Sequence[Sequence[float]],
+    title: str,
+) -> tuple[float, bool, str | None]:
+    """Return a breakout's identity gap, whether the identity holds, and its `×` badge text.
+
+    The identity holds when the gap is within `RESIDUAL_WARN`; a `×` breakout past it
+    gets the badge text (an additive one gets a residual instead, so `None`). A gap
+    past `RESIDUAL_FAIL` refuses the breakout, naming the parent by `title`.
+    """
+    gap, identity_holds = _identity_check(parent_series, children_series, _resolved_op(breakout))
+    if gap > RESIDUAL_FAIL:
+        coverage = (1.0 - gap) * 100.0
+        raise SpecError(
+            f"breakout {breakout.key!r} on {parent!r} explains {coverage:.1f}% of "
+            f"{title!r}; a decomposition explaining under 80% is not a decomposition"
+        )
+    badge = None if identity_holds or breakout.op == "+" else f"{breakout.key} gap {gap:.0%}"
+    return gap, identity_holds, badge
+
+
 def _apply_breakout_honesty(
     parent: str,
     breakout: Breakout,
@@ -514,23 +557,18 @@ def _apply_breakout_honesty(
     """Check one breakout's identity gap and trade-offs (cluster A3 + A4)."""
     parent_series = node_series[parent]
     children_series = [node_series[child] for child in breakout.children]
-    gap = combined_identity_gap(parent_series, children_series, _resolved_op(breakout))
-    if gap > RESIDUAL_FAIL:
-        coverage = (1.0 - gap) * 100.0
-        raise SpecError(
-            f"breakout {breakout.key!r} on {parent!r} explains {coverage:.1f}% of "
-            f"{titles[parent]!r}; a decomposition explaining under 80% is not a decomposition"
-        )
-    if gap > RESIDUAL_WARN:
-        if breakout.op == "+":
-            implied = implied_series(children_series, "+")
-            resid_id = f"resid_{parent}_{breakout.key}"
-            _reserve_residual_id(resid_id, (parent, breakout.key), seen_nodes, resid_ids)
-            resid_values = tuple(p - i for p, i in zip(parent_series, implied, strict=True))
-            subtitle = f"identity residual ({gap:.0%} of {titles[parent]})"
-            outcome.residuals[(parent, breakout.key)] = _Residual(resid_id, resid_values, subtitle)
-        else:
-            outcome.gap_badges.setdefault(parent, []).append(f"{breakout.key} gap {gap:.0%}")
+    gap, identity_holds, badge = _checked_gap(
+        parent, breakout, parent_series, children_series, titles[parent]
+    )
+    if badge is not None:
+        outcome.gap_badges.setdefault(parent, []).append(badge)
+    elif not identity_holds:
+        implied = implied_series(children_series, "+")
+        resid_id = f"resid_{parent}_{breakout.key}"
+        _reserve_residual_id(resid_id, (parent, breakout.key), seen_nodes, resid_ids)
+        resid_values = tuple(p - i for p, i in zip(parent_series, implied, strict=True))
+        subtitle = f"identity residual ({gap:.0%} of {titles[parent]})"
+        outcome.residuals[(parent, breakout.key)] = _Residual(resid_id, resid_values, subtitle)
 
     non_muted = [
         (child, node_series[child])
@@ -662,6 +700,34 @@ def _multiplicative_scale(parent_delta: float, total_sum: float, identity_holds:
     return parent_delta / total_sum
 
 
+def _breakout_contributions(
+    op: Op,
+    parent_start: float,
+    parent_delta: float,
+    child_starts: Sequence[float],
+    child_ends: Sequence[float],
+    *,
+    identity_holds: bool,
+) -> tuple[float, ...]:
+    """Each child's contribution to its parent's change, in percentage points (C3).
+
+    An additive slice's contribution is the child's level change over the parent's
+    start. A multiplicative breakout spreads the parent's observed percent change
+    `parent_delta` across children by their share of the combined log change (see
+    `_multiplicative_scale`); `parent_delta` and `identity_holds` only matter there.
+    """
+    if op == "+":
+        return tuple(
+            (end - start) / parent_start * 100.0
+            for start, end in zip(child_starts, child_ends, strict=True)
+        )
+    totals = tuple(
+        log_ratio(end, start) for start, end in zip(child_starts, child_ends, strict=True)
+    )
+    scale = _multiplicative_scale(parent_delta, math.fsum(totals), identity_holds)
+    return tuple(total * scale for total in totals)
+
+
 def _compute_contributions(
     topology: _Topology,
     node_series: dict[str, tuple[float, ...]],
@@ -678,33 +744,28 @@ def _compute_contributions(
         # negative -- is not pushed through a positivity check its own
         # decomposition never needed.
         for breakout in topology.breakout_map[parent]:
-            if breakout.op == "+":
-                for child in breakout.children:
-                    child_series = node_series[child]
-                    contribution_by_edge[(parent, child)] = (
-                        (child_series[-1] - child_series[0]) / parent_series[0] * 100.0
-                    )
+            children_series = [node_series[child] for child in breakout.children]
+            op = _resolved_op(breakout)
+            if op == "+":
+                # Additive contributions read neither the parent's delta nor the gap.
+                parent_delta, identity_holds = math.nan, True
             else:
                 parent_delta = endpoint_interval(parent_series)[0]
-                children_series = [node_series[child] for child in breakout.children]
-                totals = {
-                    child: log_ratio(node_series[child][-1], node_series[child][0])
-                    for child in breakout.children
-                }
-                total_sum = math.fsum(totals.values())
-                # Consistency rule: implied-identity scaling and the gap badge
-                # (`_apply_breakout_honesty`) are keyed off the *same*
-                # `combined_identity_gap` value (see its own final-rule
-                # comment), not two different discrepancy measures.
-                # Implied-identity scaling is picked only when that combined
-                # gap is small enough that no badge renders, so any mismatch
-                # large enough to trigger the `parent_delta / total_sum`
-                # fallback always surfaces the gap indicator too.
-                gap = combined_identity_gap(parent_series, children_series, "x")
-                identity_holds = gap <= RESIDUAL_WARN
-                scale = _multiplicative_scale(parent_delta, total_sum, identity_holds)
-                for child in breakout.children:
-                    contribution_by_edge[(parent, child)] = totals[child] * scale
+                # The same rule as the gap badge (`_identity_check`), so any
+                # mismatch large enough to trigger the `parent_delta / total_sum`
+                # fallback always surfaces the badge too. Not `_checked_gap`: this
+                # never refuses, that is the honesty pass's job.
+                _, identity_holds = _identity_check(parent_series, children_series, "x")
+            shares = _breakout_contributions(
+                op,
+                parent_series[0],
+                parent_delta,
+                [series[0] for series in children_series],
+                [series[-1] for series in children_series],
+                identity_holds=identity_holds,
+            )
+            for child, share in zip(breakout.children, shares, strict=True):
+                contribution_by_edge[(parent, child)] = share
             resid = residuals.get((parent, breakout.key))
             if resid is not None:
                 contribution_by_edge[(parent, resid.id)] = (

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import pairwise
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from coeftable.annotations import Layer, ResolvedAnnotation, ResolvedRule
 from coeftable.dotplots import DotLayout, DotValues, layout_dots, prepare_dots
@@ -39,6 +39,16 @@ _Y_AXIS_LABEL_GAP = 6.0
 _Y_AXIS_GUIDE_OPACITY = 0.22
 
 
+def _nice_step(low: float, high: float, target: int = 4) -> float:
+    """Return the round tick spacing for ``[low, high]``: 1, 2, 2.5 or 5 times a power of 10.
+
+    Zero when the span is too small (subnormal) to step.
+    """
+    raw = (high - low) / max(target, 1)
+    magnitude = 10.0 ** math.floor(math.log10(raw)) if raw else 0.0
+    return next((m * magnitude for m in _TICK_STEPS if raw <= m * magnitude), 10.0 * magnitude)
+
+
 def nice_ticks(low: float, high: float, target: int = 4) -> list[float]:
     """Return round tick positions spanning ``[low, high]``.
 
@@ -62,14 +72,12 @@ def nice_ticks(low: float, high: float, target: int = 4) -> list[float]:
     if math.isinf(span):
         # Scale before subtraction; finite endpoints can have an infinite span.
         return [tick * 10 for tick in nice_ticks(low / 10, high / 10, target)]
-    raw = span / max(target, 1)
-    magnitude = 10.0 ** math.floor(math.log10(raw)) if raw else 0.0
-    if magnitude == 0:
+    step = _nice_step(low, high, target)
+    if step == 0:
         # Normalize subnormal spacing before choosing a step; conversion back
         # may map several ticks to the same representable float.
         ticks = {tick / 10 for tick in nice_ticks(low * 10, high * 10, target)}
         return sorted(tick for tick in ticks if low <= tick <= high)
-    step = next((m * magnitude for m in _TICK_STEPS if raw <= m * magnitude), 10.0 * magnitude)
     start = math.ceil(low / step) * step
     count = math.floor((high - start) / step) + 1
     precision = max(0, 1 - math.floor(math.log10(step)))
@@ -384,11 +392,16 @@ def _inspection_svg(
     traces: list[dict[str, Any]],
     theme: Theme,
     tooltip: Tooltip,
+    axis: Literal["x", "y"] | None = None,
 ) -> str:
-    """Attach escaped payload v1 without altering existing drawing geometry."""
+    """Attach escaped payload v1 without altering existing drawing geometry.
+
+    `axis` names the coordinate selection follows; it is emitted only when set, so
+    payloads that select along x by default stay unchanged.
+    """
     if rect["right"] <= rect["left"] or rect["bottom"] <= rect["top"]:
         raise SpecError("Enabled plot tooltip requires positive usable dimensions.")
-    payload = {
+    payload: dict[str, Any] = {
         "version": 1,
         "kind": kind,
         "rect": rect,
@@ -396,6 +409,8 @@ def _inspection_svg(
         "labels": {"value": tooltip.value_label, "x": tooltip.x_label},
         "traces": traces,
     }
+    if axis is not None:
+        payload["axis"] = axis
     attribute = html.escape(
         json.dumps(payload, allow_nan=False, separators=(",", ":")), quote=True
     )
@@ -1005,7 +1020,7 @@ CLIP_MARGIN = 18
 # reserve it at all.
 
 
-def _fade_id(color: str, flip: bool) -> str:
+def _fade_id(color: str, flip: bool, vertical: bool = False) -> str:
     """Return a deterministic id for a `_fade_cap` gradient.
 
     Same collision reasoning as `_hard_clip_id`: SVG ids share one
@@ -1015,20 +1030,41 @@ def _fade_id(color: str, flip: bool) -> str:
     collision harmless.
     """
     safe = "".join(c if c.isalnum() else "_" for c in color)
+    if vertical:
+        return f"fade{'u' if flip else 'd'}_{safe}"
     return f"fade{'l' if flip else 'r'}_{safe}"
 
 
 def _fade_cap(
-    x: float, top: float, fade_width: float, bar_height: int, color: str, *, flip: bool
+    x: float,
+    top: float,
+    fade_width: float,
+    bar_height: int,
+    color: str,
+    *,
+    flip: bool,
+    vertical: bool = False,
 ) -> str:
     """Continue a clipped bar into the reserved margin as a gradient fade.
 
     The rectangle starts at the domain edge the bar clipped against and
     fades from the bar's own fill to transparent across `fade_width` px,
     reading as "extends beyond the axis" rather than ending abruptly.
-    `flip=True` fades leftward for a low-edge clip.
+    `flip=True` fades leftward for a low-edge clip. `vertical=True` turns the cap
+    for a column bar: it fades downward from `top` across `fade_width` px (upward
+    with `flip=True`, ending at `top + fade_width`) and is `bar_height` px wide.
     """
-    gid = _fade_id(color, flip)
+    gid = _fade_id(color, flip, vertical)
+    if vertical:
+        y_attrs = 'x1="0" y1="1" x2="0" y2="0"' if flip else 'x1="0" y1="0" x2="0" y2="1"'
+        return (
+            f'<defs><linearGradient id="{gid}" {y_attrs}>'
+            f'<stop offset="0" stop-color="{_attr(color)}" stop-opacity="0.75"/>'
+            f'<stop offset="1" stop-color="{_attr(color)}" stop-opacity="0"/>'
+            f"</linearGradient></defs>"
+            f'<rect x="{x:.2f}" y="{top:.2f}" width="{bar_height}" '
+            f'height="{fade_width:.2f}" fill="url(#{gid})"/>'
+        )
     x_attrs = 'x1="1" y1="0" x2="0" y2="0"' if flip else 'x1="0" y1="0" x2="1" y2="0"'
     return (
         f'<defs><linearGradient id="{gid}" {x_attrs}>'

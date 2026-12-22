@@ -6,8 +6,9 @@ import math
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol, cast, runtime_checkable
+from typing import Literal, Protocol, cast, runtime_checkable
 
+from coeftable._waterfall_svg import _emitter_layout, render_waterfall
 from coeftable.annotations import (
     Dash,
     ResolvedAnnotation,
@@ -49,6 +50,7 @@ from coeftable.svg import (
 )
 from coeftable.theme import Direction, Role, Theme, _dotplot_color_domain, role_for
 from coeftable.tooltips import Tooltip, TooltipValues, _resolved_tooltip
+from coeftable.waterfall import Level, Step, Subtotal, WaterfallLayout
 
 _DEFAULT_FORMAT = Number()
 
@@ -762,6 +764,82 @@ class QuantileDotplot(Region):
                 footer, width=width, height=_svg_height(footer, name="QuantileDotplot axis")
             ),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Waterfall(Region):
+    """A waterfall plot of steps chaining to a total, drawn at the card's width.
+
+    Takes the keywords of `coeftable.plots.waterfall` except ``theme`` and ``width``,
+    which the card supplies, and renders exactly what it renders. Invalid entries
+    raise here, before the card is built. ``observed_total`` is a single number;
+    per-draw observed totals are not accepted. ``tooltip_values`` holds one value per
+    `Step` and requires ``tooltip``.
+    """
+
+    data: Sequence[Step | Subtotal]
+    observed_total: float | None = None
+    residual_label: str = "Unexplained"
+    total_interval: tuple[float, float] | None = None
+    total_label: str = "Total change"
+    start: Level | None = None
+    orientation: Literal["horizontal", "vertical"] = "horizontal"
+    order: Literal["given", "magnitude"] = "given"
+    max_steps: int | None = None
+    ci: float = 0.90
+    ci_label: str | None = None
+    fmt: Format = _DEFAULT_FORMAT
+    direction: Direction = "higher_is_better"
+    domain: tuple[float, float] | None = None
+    height: int | None = None
+    tooltip: Tooltip | None = None
+    tooltip_values: Sequence[TooltipValues] = ()
+    _layout: WaterfallLayout = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Snapshot the entries and lay them out, so invalid input fails here."""
+        _set(self, "data", _canonical(self.data, name="Waterfall.data"))
+        layout = _emitter_layout(
+            self.data,
+            observed_total=self.observed_total,
+            residual_label=self.residual_label,
+            total_interval=self.total_interval,
+            total_label=self.total_label,
+            start=self.start,
+            orientation=self.orientation,
+            order=self.order,
+            max_steps=self.max_steps,
+            ci=self.ci,
+            ci_label=self.ci_label,
+            fmt=self.fmt,
+            direction=self.direction,
+            domain=self.domain,
+            height=self.height,
+        )
+        _set(self, "_layout", layout)
+        extras = _canonical(self.tooltip_values, name="Waterfall.tooltip_values")
+        _set(self, "tooltip_values", extras)
+        steps = sum(isinstance(entry, Step) for entry in self.data)
+        _validate_plot_tooltip(self.tooltip, self.tooltip_values, size=steps)
+        for name in ("total_interval", "domain"):
+            value = getattr(self, name)
+            if value is not None:
+                _set(self, name, tuple(value))
+
+    def resolve(self, *, width: int, theme: Theme, chrome: CardChrome) -> tuple[InlineSvg, ...]:
+        """Render the waterfall at the card's width."""
+        del chrome
+        svg = render_waterfall(
+            self._layout,
+            orientation=self.orientation,
+            fmt=self.fmt,
+            theme=theme,
+            width=width,
+            height=self.height,
+            tooltip=_resolved_tooltip(self.tooltip, self.fmt),
+            tooltip_values=self.tooltip_values,
+        )
+        return (InlineSvg(svg, width=width, height=_svg_height(svg, name="Waterfall")),)
 
 
 def _validate_plot_tooltip(

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from coeftable.errors import SpecError
 from coeftable.theme import Theme
 
 type Format = Callable[[float], str]
@@ -110,6 +111,22 @@ def compact_number(value: float) -> str:
             return f"{value / 1_000:.1f}k"
         return f"{value:.1f}"
     return f"{value:.2f}"
+
+
+def _formatted(fmt: Format, value: float, *, name: str = "fmt") -> str:
+    """Format `value`, rejecting a formatter that does not return a str."""
+    text = fmt(value)
+    if not isinstance(text, str):
+        raise SpecError(f"{name} must return a str")
+    return text
+
+
+def _signed(fmt: Format, value: float, *, name: str = "fmt") -> str:
+    """Format a change, making a positive sign explicit when `fmt` leaves it off."""
+    text = _formatted(fmt, value, name=name)
+    if value > 0 and not text.startswith("+"):
+        text = f"+{text}"
+    return text
 
 
 @dataclass(frozen=True)

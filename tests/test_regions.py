@@ -1122,3 +1122,77 @@ def test_region_inspection_matches_direct_primitives_without_changing_dimensions
         ET.fromstring(bar).attrib["data-ct-tooltip"]  # noqa: S314
     )
     assert (region_bar.width, region_bar.height) == (220, 18)
+
+
+_WATERFALL_STEPS = (
+    ("Traffic", 5.2, (3.9, 6.5)),
+    ("Conversion rate", 4.1, None),
+    ("Avg order value", -1.6, None),
+    ("Returns", 0.4, None),
+)
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [
+        {},
+        {"orientation": "vertical"},
+        {"order": "magnitude"},
+        {"max_steps": 2},
+        {"start": "level"},
+        {"observed_total": 9.0, "residual_label": "Unattributed"},
+        {"domain": (-2, 20)},
+        {"ci": 0.5, "ci_label": "50% CI", "total_interval": (6.0, 10.0)},
+        {"fmt": ct.Percent(decimals=1), "total_label": "Net"},
+        {"direction": "lower_is_better"},
+        {"height": 240},
+        {"order": "magnitude", "tooltip": "values"},
+    ],
+    ids=lambda keywords: "-".join(keywords) or "defaults",
+)
+def test_waterfall_region_matches_emitter(keywords: dict[str, Any]):
+    from coeftable.cards import Waterfall
+    from coeftable.plots import Level, Step, waterfall
+
+    if keywords.get("start") == "level":
+        keywords = {**keywords, "start": Level("Q1", 120.0, "Q2")}
+    if keywords.get("tooltip") == "values":
+        keywords = {
+            **keywords,
+            "tooltip": ct.Tooltip(),
+            "tooltip_values": [ct.TooltipValues("n", [1, 2, 3, 4])],
+        }
+    steps = [Step(label, value, interval=interval) for label, value, interval in _WATERFALL_STEPS]
+    (inline,) = Waterfall(data=steps, **keywords).resolve(
+        width=520, theme=DEFAULT, chrome=DEFAULT_CHROME
+    )
+    expected = waterfall(steps, **keywords, width=520, theme=DEFAULT)
+    assert inline.svg == expected
+    assert inline.width == 520
+
+
+def test_waterfall_region_in_default_card():
+    from coeftable.cards import Card, Waterfall
+    from coeftable.plots import Step
+
+    steps = [Step("Traffic", 5.2), Step("Conversion rate", 4.1), Step("Avg order value", -1.6)]
+    region = Waterfall(data=steps)
+    card = Card("Revenue", content=[region])
+    assert card.measure().expanded_height > 0
+    usable = card.width - 2 * (card.chrome.padding + card.chrome.border_width)
+    (inline,) = region.resolve(width=usable, theme=DEFAULT, chrome=DEFAULT_CHROME)
+    root = ET.fromstring(inline.svg)  # noqa: S314 - generated SVG
+    assert root.attrib["width"] == str(usable)
+    assert not [text for text in root.itertext() if text.endswith("\u2026")]
+    assert "Conversion rate" in card.as_raw_html()
+
+    with pytest.raises(SpecError):
+        Waterfall(data=[])
+    with pytest.raises(SpecError):
+        Waterfall(data=steps, max_steps=0)
+    with pytest.raises(SpecError):
+        Waterfall(data=steps, orientation=_unchecked("diagonal"))
+    with pytest.raises(SpecError):
+        Waterfall(data=steps, height=0)
+    with pytest.raises(SpecError, match="observed_total"):
+        Waterfall(data=steps, observed_total=_unchecked([8.4]))

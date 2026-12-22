@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import pairwise
 from numbers import Real
 
@@ -39,6 +40,37 @@ class DotLayout:
     levels: int
 
 
+def plain_list(value: object) -> object:
+    """Unwrap an array or dataframe column to a list; return anything else unchanged.
+
+    numpy arrays and pandas, polars and pyarrow columns are not
+    ``collections.abc.Sequence``, and each names its conversion differently.
+    """
+    for name in ("tolist", "to_list", "to_pylist"):
+        convert = getattr(value, name, None)
+        if callable(convert):
+            return convert()
+    return value
+
+
+def inverse_empirical_quantile(sorted_values: Sequence[float], p: Fraction) -> float:
+    """Return the smallest value whose empirical CDF reaches `p`.
+
+    Parameters
+    ----------
+    sorted_values
+        Nonempty values in nondecreasing order.
+    p
+        Probability in ``(0, 1]``, exact so that CDF steps compare without rounding.
+
+    Returns
+    -------
+    float
+        ``sorted_values[ceil(len(sorted_values) * p) - 1]``.
+    """
+    return sorted_values[math.ceil(len(sorted_values) * p) - 1]
+
+
 def prepare_dots(
     *,
     samples: Sequence[float] | None = None,
@@ -58,10 +90,7 @@ def prepare_dots(
     ):
         raise SpecError(f"{context}: dot_count must be an integer >= 2")
     raw = samples if samples is not None else quantiles
-    # Arrow-to-pandas list cells are arrays, not collections.abc.Sequence.
-    to_list = getattr(raw, "tolist", None)
-    if callable(to_list):
-        raw = to_list()
+    raw = plain_list(raw)
     if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
         raise SpecError(f"{context}: distribution must be a sequence of finite numbers")
     values = []
@@ -74,9 +103,12 @@ def prepare_dots(
         if not values:
             return DotValues((), count)
         values.sort()
-        size = len(values)
         return DotValues(
-            tuple(values[((2 * i + 1) * size - 1) // (2 * count)] for i in range(count)), count
+            tuple(
+                inverse_empirical_quantile(values, Fraction(2 * i + 1, 2 * count))
+                for i in range(count)
+            ),
+            count,
         )
     if not values:
         return DotValues((), dot_count)

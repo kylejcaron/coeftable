@@ -8,7 +8,7 @@ from typing import cast
 
 from coeftable.cards import DEFAULT_CHROME, Card, CardChrome
 from coeftable.errors import SpecError
-from coeftable.format import Format
+from coeftable.format import Format, _signed
 from coeftable.graph._layered import layered_positions
 from coeftable.graph.model import Graph, Slot, Slotted, Wire
 from coeftable.theme import DEFAULT, Direction, Theme, role_for
@@ -87,12 +87,7 @@ def _edges(value: object, *, node_ids: set[str]) -> tuple[tuple[str, str, float 
 
 def _label(fmt: Format, contribution: float) -> str:
     """Format a contribution, making positive signs explicit."""
-    text = fmt(contribution)
-    if not isinstance(text, str):
-        raise SpecError("MetricTree fmt must return a str")
-    if contribution > 0 and not text.startswith("+"):
-        text = f"+{text}"
-    return text
+    return _signed(fmt, contribution, name="MetricTree fmt")
 
 
 def MetricTree(

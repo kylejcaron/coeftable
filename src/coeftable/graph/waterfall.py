@@ -1,0 +1,609 @@
+"""``DriverWaterfall``: one driver-tree breakout drawn as a waterfall card.
+
+The second composition root next to ``driver_tree.py``. It runs ``DriverTree``'s own
+input prelude and arithmetic on a single breakout, so validation, messages, step
+values, roles and the gap badge are the tree's, then hands the decomposition to the
+waterfall emitter's inputs (``Step`` entries, ``observed_total``, ``Subtotal``,
+``Level``, tooltip extras) and draws it with the same layout and renderer as
+``coeftable.plots.waterfall``. With joint draws the arithmetic runs once per draw, and
+a ``+`` breakout's observed change reaches the layout as a per-draw vector, a form the
+public emitter does not accept.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Literal, cast
+
+from coeftable._waterfall_svg import _check_frame, render_waterfall
+from coeftable.cards import DEFAULT_CHROME, Adornment, Badge, Card, CardChrome, Metric, Region
+from coeftable.cards.adornments import InlineSvg
+from coeftable.cards.regions import _svg_height
+from coeftable.errors import SpecError
+from coeftable.format import Format, Number, Percent, _formatted
+from coeftable.graph.breakout import Breakout, Op
+from coeftable.graph.driver_tree import (
+    _DIRECTIONS,
+    _breakout_contributions,
+    _build_breakout_map,
+    _build_topology,
+    _canonical,
+    _checked_gap,
+    _collect_node_series,
+    _compute_node_roles,
+    _non_empty_str,
+    _operator_badge_text,
+    _own_change_subtitle,
+    _prepare_x,
+    _resolve_operators,
+    _resolved_op,
+)
+from coeftable.graph.honesty import _percent, endpoint_interval, log_ratio
+from coeftable.graph.timeline import default_period_label
+from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
+from coeftable.tooltips import Tooltip, TooltipValues
+from coeftable.waterfall import Level, Step, Subtotal, _draws, layout_waterfall
+
+type Units = Literal["percent", "absolute", "level"]
+# A node's start and end draws, index-aligned with every other node's.
+type _Endpoints = tuple[tuple[float, ...], tuple[float, ...]]
+
+_UNITS: tuple[Units, ...] = ("percent", "absolute", "level")
+_RESIDUAL_LABEL = "Unattributed"
+# The headline and each child's own change, as in the mockups and `DriverTree`'s cards.
+_CHANGE_FORMAT = Percent(decimals=1)
+_LEVEL_FORMAT = Number(decimals=1)
+_NO_SUBTOTALS: Mapping[str, str] = MappingProxyType({})
+
+
+@dataclass(frozen=True, slots=True)
+class _Bridge:
+    """One breakout's decomposition, expressed as the waterfall emitter's inputs.
+
+    Attributes
+    ----------
+    entries
+        A `Step` per child in breakout order, with `Subtotal`s after their child.
+    observed_total
+        The parent's observed change in the chosen units (``+`` only), one per draw with
+        joint draws, or None.
+    start
+        The level-axis start (``units="level"``), or None.
+    op
+        The breakout's operator, resolved when it was left to inference.
+    gap_badge
+        The ``×`` identity-gap badge text, or None.
+    own_changes
+        Each child's own percent change, or None where its start is not positive.
+    parent_levels
+        The parent's first and last level.
+    parent_role
+        The role of the parent's own change.
+    periods
+        `period_label` of the first and last ``x``.
+    """
+
+    entries: tuple[Step | Subtotal, ...]
+    observed_total: float | tuple[float, ...] | None
+    start: Level | None
+    op: Op
+    gap_badge: str | None
+    own_changes: tuple[str | None, ...]
+    parent_levels: tuple[float, float]
+    parent_role: Role
+    periods: tuple[str, str]
+
+
+def _node_roles(
+    node_order: list[str], node_series: dict[str, tuple[float, ...]], direction: Direction
+) -> dict[str, Role]:
+    """`DriverTree`'s node roles; with two observations, the sign of each own change."""
+    if len(node_series[node_order[0]]) >= 3:
+        return _compute_node_roles(node_order, node_series, direction)
+    # Two observations carry no noise estimate, so no interval: the change is its own.
+    roles: dict[str, Role] = {}
+    for node_id in node_order:
+        values = node_series[node_id]
+        change = values[-1] - values[0]
+        roles[node_id] = role_for(change, change, 0.0, direction)
+    return roles
+
+
+def _check_multiplicative_parent(parent_series: tuple[float, ...]) -> None:
+    """Refuse a parent without a log change for ``×`` attribution, as `DriverTree` does.
+
+    With three or more observations this is `DriverTree`'s own `endpoint_interval`
+    check; with two, the same positivity check and message on both endpoints.
+    """
+    if len(parent_series) >= 3:
+        endpoint_interval(parent_series)
+    elif min(parent_series) <= 0.0:
+        raise SpecError("series values must be finite and positive")
+
+
+def _joint_draws(
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]],
+    parent: str,
+    breakout: Breakout,
+    op: Op,
+) -> dict[str, _Endpoints]:
+    """Validate the parent's and each child's start and end draws.
+
+    Every node needs the same number of draws at both endpoints. A ``×`` breakout takes
+    logs of every draw, so each must be positive; a ``+`` one divides by the parent's
+    start draws, so none may be zero.
+    """
+    nodes = (parent, *breakout.children)
+    missing = [node for node in nodes if node not in samples]
+    if missing:
+        raise SpecError(
+            f"DriverWaterfall.samples is missing {missing}: it needs start and end draws "
+            f"for {parent!r} and every child of breakout {breakout.key!r}"
+        )
+    draws: dict[str, _Endpoints] = {}
+    count: int | None = None
+    for node in nodes:
+        name = f"DriverWaterfall.samples[{node!r}]"
+        pair: object = samples[node]
+        if isinstance(pair, (str, bytes)) or not isinstance(pair, Sequence) or len(pair) != 2:
+            raise SpecError(f"{name} must be a (start draws, end draws) pair")
+        starts = _draws(pair[0], name=f"{name}[0]")
+        ends = _draws(pair[1], name=f"{name}[1]")
+        if count is None:
+            count = len(starts)
+            if not count:
+                raise SpecError(f"{name} must contain at least one draw")
+        if len(starts) != count or len(ends) != count:
+            raise SpecError(
+                "DriverWaterfall.samples must hold the same number of draws for every node "
+                f"and endpoint: {parent!r} has {count}, {node!r} has {len(starts)} start "
+                f"and {len(ends)} end draws"
+            )
+        for index, (start, end) in enumerate(zip(starts, ends, strict=True)):
+            if op == "x" and (start <= 0.0 or end <= 0.0):
+                raise SpecError(
+                    f"{name} draw {index} must be positive for a \u00d7 breakout "
+                    f"(start {start:g}, end {end:g})"
+                )
+            if op == "+" and node == parent and start == 0.0:
+                raise SpecError(
+                    f"{name} start draw {index} is 0; a + breakout's contributions are "
+                    "shares of the parent's start"
+                )
+        draws[node] = (starts, ends)
+    return draws
+
+
+def _draw_contributions(
+    op: Op,
+    parent: _Endpoints,
+    children: Sequence[_Endpoints],
+    *,
+    units: Units,
+    identity_holds: bool,
+) -> tuple[tuple[tuple[float, ...], ...], tuple[float, ...]]:
+    """Return each child's contribution per draw in `units`, and the parent's change per draw.
+
+    Draw *i* runs `DriverTree`'s arithmetic on draw *i* of every node. A ``×`` breakout
+    spreads that draw's parent log change under the identity decision made once on the
+    observed series; absolute units scale by that draw's own parent start.
+    """
+    rows: list[tuple[float, ...]] = []
+    changes: list[float] = []
+    for index, (start, end) in enumerate(zip(*parent, strict=True)):
+        change = (end - start) / start * 100.0
+        shares = _breakout_contributions(
+            op,
+            start,
+            _percent(log_ratio(end, start)) if op == "x" else change,
+            [starts[index] for starts, _ in children],
+            [ends[index] for _, ends in children],
+            identity_holds=identity_holds,
+        )
+        # Percentage points of the parent's change, or that many hundredths of its start.
+        scale = 1.0 if units == "percent" else start / 100.0
+        rows.append(tuple(share * scale for share in shares))
+        changes.append(change if units == "percent" else end - start)
+    return tuple(zip(*rows, strict=True)), tuple(changes)
+
+
+def _subtotals_after(
+    subtotals: Mapping[str, str],
+    breakout: Breakout,
+    *,
+    order: str,
+    max_steps: int | None,
+) -> dict[str, tuple[str, ...]]:
+    """Group subtotal labels by the child they follow, refusing placements that cannot draw.
+
+    A subtotal needs the given order (sorting or folding would move steps across it) and
+    a step after it (after the last child it would repeat the total).
+    """
+    if subtotals and (order == "magnitude" or max_steps is not None):
+        raise SpecError(
+            "DriverWaterfall.subtotals need the given order: they cannot be combined with "
+            "order='magnitude' or max_steps"
+        )
+    after: dict[str, list[str]] = {}
+    for label, child in subtotals.items():
+        if child not in breakout.children:
+            raise SpecError(
+                f"DriverWaterfall.subtotals[{label!r}] names {child!r}, which is not a "
+                f"child of breakout {breakout.key!r}"
+            )
+        if child == breakout.children[-1]:
+            raise SpecError(
+                f"DriverWaterfall.subtotals[{label!r}] follows the last child {child!r}; "
+                "the total bar already closes the chart there"
+            )
+        after.setdefault(child, []).append(label)
+    return {child: tuple(labels) for child, labels in after.items()}
+
+
+def _bridge(
+    series: Mapping[str, Sequence[float]],
+    titles: Mapping[str, str],
+    parent: str,
+    breakout: Breakout,
+    x: Sequence[float],
+    *,
+    units: Units,
+    subtotals: Mapping[str, str],
+    order: str,
+    max_steps: int | None,
+    intervals: Mapping[str, tuple[float, float]] | None,
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None,
+    direction: Direction,
+    period_label: Callable[[float], str],
+) -> _Bridge:
+    """Decompose `parent`'s change over `breakout` with `DriverTree`'s own arithmetic.
+
+    Without `samples` the observed first and last levels are the one draw.
+    """
+    x_values, _, _ = _prepare_x(x, name="DriverWaterfall.x", minimum=2)
+    breakout_map = _build_breakout_map({parent: (breakout,)})
+    topology = _build_topology(breakout_map)
+    node_series = _collect_node_series(topology, series, titles, x_values)
+    if breakout.op is None:
+        breakout_map = _resolve_operators(breakout_map, node_series)
+    (breakout,) = breakout_map[parent]
+    op = _resolved_op(breakout)
+    roles = _node_roles(topology.node_order, node_series, direction)
+    parent_series = node_series[parent]
+    children_series = [node_series[child] for child in breakout.children]
+    # Decided once on the observed series and reused for every draw.
+    _, identity_holds, gap_badge = _checked_gap(
+        parent, breakout, parent_series, children_series, titles[parent]
+    )
+    if op == "x":
+        _check_multiplicative_parent(parent_series)
+    first, last = parent_series[0], parent_series[-1]
+    # `_checked_gap` has refused a zero parent level, so the observed start divides safely.
+    draws = (
+        {node: ((values[0],), (values[-1],)) for node, values in node_series.items()}
+        if samples is None
+        else _joint_draws(samples, parent, breakout, op)
+    )
+    contributions, changes = _draw_contributions(
+        op,
+        draws[parent],
+        [draws[child] for child in breakout.children],
+        units=units,
+        identity_holds=identity_holds,
+    )
+    after = _subtotals_after(subtotals, breakout, order=order, max_steps=max_steps)
+    entries: list[Step | Subtotal] = []
+    for child, values in zip(breakout.children, contributions, strict=True):
+        if samples is not None:
+            # Judged by its own draws' interval.
+            step = Step(titles[child], samples=values)
+        else:
+            # A child with an interval is judged by it; one without keeps the tree's role.
+            interval = None if intervals is None else intervals.get(child)
+            step = Step(
+                titles[child],
+                value=values[0],
+                interval=interval,
+                role=roles[child] if interval is None else None,
+            )
+        entries.append(step)
+        entries.extend(Subtotal(label) for label in after.get(child, ()))
+    periods = (period_label(x_values[0]), period_label(x_values[-1]))
+    observed_total = None
+    if op == "+":
+        observed_total = changes[0] if samples is None else changes
+    return _Bridge(
+        entries=tuple(entries),
+        observed_total=observed_total,
+        start=Level(periods[0], first, periods[1]) if units == "level" else None,
+        op=op,
+        gap_badge=gap_badge,
+        own_changes=tuple(
+            _own_change_subtitle(values, _CHANGE_FORMAT) for values in children_series
+        ),
+        parent_levels=(first, last),
+        parent_role=roles[parent],
+        periods=periods,
+    )
+
+
+def _validate_inputs(
+    series: object,
+    titles: object,
+    parent: object,
+    breakout: object,
+    fmt: object,
+    *,
+    units: object,
+    subtotals: object,
+    intervals: object,
+    total_interval: object,
+    samples: object,
+    level_fmt: object,
+    direction: object,
+    period_label: object,
+    chrome: object,
+    width: object,
+) -> None:
+    if not isinstance(series, Mapping):
+        raise SpecError("DriverWaterfall.series must be a mapping")
+    if not isinstance(titles, Mapping):
+        raise SpecError("DriverWaterfall.titles must be a mapping")
+    _non_empty_str(parent, name="DriverWaterfall.parent")
+    if not isinstance(breakout, Breakout):
+        raise SpecError("DriverWaterfall.breakout must be a Breakout")
+    if not callable(fmt):
+        raise SpecError("DriverWaterfall.fmt must be callable")
+    if units not in _UNITS:
+        raise SpecError(f"DriverWaterfall.units must be one of {_UNITS}, got {units!r}")
+    if not isinstance(subtotals, Mapping):
+        raise SpecError("DriverWaterfall.subtotals must be a mapping")
+    if intervals is not None:
+        if not isinstance(intervals, Mapping):
+            raise SpecError("DriverWaterfall.intervals must be a mapping or None")
+        unknown = [child for child in intervals if child not in breakout.children]
+        if unknown:
+            raise SpecError(
+                f"DriverWaterfall.intervals names {unknown}, which are not children of "
+                f"breakout {breakout.key!r}"
+            )
+    if samples is not None:
+        if not isinstance(samples, Mapping):
+            raise SpecError("DriverWaterfall.samples must be a mapping or None")
+        if intervals is not None or total_interval is not None:
+            raise SpecError(
+                "DriverWaterfall.samples give their own intervals; they cannot be combined "
+                "with intervals or total_interval"
+            )
+    if not callable(level_fmt):
+        raise SpecError("DriverWaterfall.level_fmt must be callable")
+    if direction not in _DIRECTIONS:
+        raise SpecError("DriverWaterfall.direction must be valid")
+    if not callable(period_label):
+        raise SpecError("DriverWaterfall.period_label must be callable")
+    if not isinstance(chrome, CardChrome):
+        raise SpecError("DriverWaterfall.chrome must be a CardChrome")
+    if isinstance(width, bool) or not isinstance(width, int) or width < 1:
+        raise SpecError("DriverWaterfall.width must be a positive int")
+
+
+def _tooltip_inputs(
+    tooltip: Tooltip | None,
+    tooltip_values: Sequence[TooltipValues],
+    bridge: _Bridge,
+    breakout: Breakout,
+) -> tuple[Tooltip | None, tuple[TooltipValues, ...]]:
+    """Return the renderer's tooltip and extras; each child's own change leads the caller's."""
+    extras = _canonical(tooltip_values, name="DriverWaterfall.tooltip_values")
+    size = len(breakout.children)
+    for index, extra in enumerate(extras):
+        if not isinstance(extra, TooltipValues) or len(extra.values) != size:
+            raise SpecError(
+                f"DriverWaterfall.tooltip_values[{index}] must be TooltipValues with one "
+                f"value per child of breakout {breakout.key!r} ({size})"
+            )
+    caller = cast(tuple[TooltipValues, ...], extras)
+    if tooltip is None:
+        # The renderer refuses extras without a tooltip.
+        return None, caller
+    if tooltip.value_label == "Value":  # `Tooltip`'s default: name what the bars are
+        tooltip = replace(tooltip, value_label="Contribution")
+    return tooltip, (TooltipValues("Own change", bridge.own_changes), *caller)
+
+
+def DriverWaterfall(  # noqa: PLR0913
+    series: Mapping[str, Sequence[float]],
+    titles: Mapping[str, str],
+    parent: str,
+    breakout: Breakout,
+    fmt: Format,
+    x: Sequence[float],
+    *,
+    units: Units = "percent",
+    orientation: Literal["horizontal", "vertical"] = "horizontal",
+    order: Literal["given", "magnitude"] = "given",
+    max_steps: int | None = None,
+    subtotals: Mapping[str, str] = _NO_SUBTOTALS,
+    intervals: Mapping[str, tuple[float, float]] | None = None,
+    total_interval: tuple[float, float] | None = None,
+    samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None = None,
+    ci: float = 0.90,
+    ci_label: str | None = None,
+    level_fmt: Format = _LEVEL_FORMAT,
+    total_label: str = "Total change",
+    direction: Direction = "higher_is_better",
+    period_label: Callable[[float], str] = default_period_label,
+    domain: tuple[float, float] | None = None,
+    tooltip: Tooltip | None = None,
+    tooltip_values: Sequence[TooltipValues] = (),
+    theme: Theme = DEFAULT,
+    chrome: CardChrome = DEFAULT_CHROME,
+    width: int = 560,
+    height: int | None = None,
+) -> Card:
+    """Draw one `DriverTree` breakout as a waterfall card, from ``x[0]`` to ``x[-1]``.
+
+    Takes `DriverTree`'s ``series``, ``titles``, ``fmt`` and ``x``, plus one parent and
+    one of its breakouts, and draws each child's contribution to the parent's change as
+    a step. Without ``intervals`` or ``samples`` the steps, their roles and the ``×`` gap
+    badge equal the tree's wire contributions, node roles and badge for the same
+    breakout, including an inferred operator (``Breakout(op=None)``). One documented
+    difference: an additive breakout whose children do not add up to the parent's change
+    gets an ``"Unattributed"`` step whenever the gap does not format to zero under
+    ``fmt``, even below the tree's ``RESIDUAL_WARN``, so without ``samples`` the total
+    bar shows the observed change to within ``fmt``'s rounding (a gap that formats to
+    zero draws no residual). A ``×`` breakout gets no such step; its total is the sum of the
+    scaled log shares.
+
+    Parameters
+    ----------
+    series, titles
+        Level series and display titles by node id, as for `DriverTree`; at least two
+        observations. Only the parent and the breakout's children are read.
+    parent
+        The node whose change is decomposed; its title heads the card.
+    breakout
+        The decomposition drawn, one step per child in order.
+    fmt
+        Formats step values, level bars and ticks.
+    x
+        Strictly increasing, evenly spaced coordinates, as for `DriverTree`. The bridge
+        runs from the first to the last; slice the series for another pair.
+    units
+        ``"percent"``: percentage points of the parent's change (`DriverTree`'s
+        contributions). ``"absolute"``: the parent's units (points × the parent's start
+        ÷ 100; with `samples`, each draw's own start). ``"level"``: absolute steps on a
+        level axis from the parent's first level to its first level plus the total,
+        labelled by `period_label`.
+    orientation, order, max_steps, total_interval, ci, ci_label, total_label, domain
+        As for `coeftable.plots.waterfall`.
+    subtotals
+        Subtotal label to the child it follows, e.g. ``{"Funnel": "conversion"}``.
+    intervals
+        Whiskers per child id, in `units`. A child with an interval is coloured by it;
+        a child without one keeps the tree's role.
+    samples
+        Joint draws of the parent's and every child's first and last level, by node id:
+        ``(start draws, end draws)``. Draw *i* of every node must come from the same
+        posterior draw or bootstrap replicate; only equal lengths can be checked, and
+        independent draws give a plausible-looking but wrong total interval. Each draw
+        runs the tree's arithmetic (a ``×`` breakout's identity decision comes from
+        `series`); each bar is the mean of its draws, with whiskers at the `ci`
+        quantiles and the colour they imply. Not with `intervals` or `total_interval`.
+    level_fmt
+        Formats the parent's two levels in the subtitle.
+    direction
+        Which sign of change is favorable.
+    period_label
+        Names ``x[0]`` and ``x[-1]`` in the subtitle and on level bars.
+    tooltip
+        Attach bar inspection. Each step lists its child's own percent change; the
+        primary value is labelled ``"Contribution"`` unless ``value_label`` is set.
+    tooltip_values
+        Extra measures, one value per child of `breakout`; requires `tooltip`.
+    theme, chrome
+        Colours and card chrome.
+    width
+        Card width in pixels; the plot fills the width inside the chrome.
+    height
+        Plot height in pixels, or None to derive it from the bar count.
+
+    Returns
+    -------
+    Card
+        Titled with the parent, a ``start → end · first → last`` subtitle, the parent's
+        percent change (omitted when its start is not positive), the operator badge,
+        the ``×`` gap badge when the identity misses by more than ``RESIDUAL_WARN``,
+        and the waterfall.
+
+    Raises
+    ------
+    SpecError
+        On invalid inputs, and on everything `DriverTree` refuses for the same breakout,
+        with its messages.
+    """
+    _validate_inputs(
+        series,
+        titles,
+        parent,
+        breakout,
+        fmt,
+        units=units,
+        subtotals=subtotals,
+        intervals=intervals,
+        total_interval=total_interval,
+        samples=samples,
+        level_fmt=level_fmt,
+        direction=direction,
+        period_label=period_label,
+        chrome=chrome,
+        width=width,
+    )
+    _check_frame(orientation, height)
+    bridge = _bridge(
+        series,
+        titles,
+        parent,
+        breakout,
+        x,
+        units=units,
+        subtotals=subtotals,
+        order=order,
+        max_steps=max_steps,
+        intervals=intervals,
+        samples=samples,
+        direction=direction,
+        period_label=period_label,
+    )
+    plot_tooltip, extras = _tooltip_inputs(tooltip, tooltip_values, bridge, breakout)
+    layout = layout_waterfall(
+        bridge.entries,
+        fmt=fmt,
+        observed_total=bridge.observed_total,
+        residual_label=_RESIDUAL_LABEL,
+        total_interval=total_interval,
+        total_label=total_label,
+        start=bridge.start,
+        order=order,
+        max_steps=max_steps,
+        ci=ci,
+        ci_label=ci_label,
+        direction=direction,
+        domain=domain,
+    )
+    plot_width = width - 2 * (chrome.padding + chrome.border_width)
+    svg = render_waterfall(
+        layout,
+        orientation=orientation,
+        fmt=fmt,
+        theme=theme,
+        width=plot_width,
+        height=height,
+        tooltip=plot_tooltip,
+        tooltip_values=extras,
+    )
+
+    first, last = bridge.parent_levels
+    content: list[Region | Adornment] = []
+    # As `DriverTree` omits a card's own change: a percent change from a non-positive
+    # level misleads.
+    if first > 0.0:
+        change = (last - first) / first * 100.0
+        content.append(Metric(change, _CHANGE_FORMAT, role=bridge.parent_role))
+    content.append(Badge(_operator_badge_text(bridge.op), role="neutral"))
+    if bridge.gap_badge is not None:
+        content.append(Badge(bridge.gap_badge, role="unfavorable"))
+    content.append(InlineSvg(svg, width=plot_width, height=_svg_height(svg, name="Waterfall")))
+    levels = " \u2192 ".join(
+        _formatted(level_fmt, value, name="DriverWaterfall.level_fmt") for value in (first, last)
+    )
+    return Card(
+        titles[parent],
+        content=tuple(content),
+        subtitle=f"{levels} \u00b7 {bridge.periods[0]} \u2192 {bridge.periods[1]}",
+        width=width,
+        chrome=chrome,
+        theme=theme,
+    )

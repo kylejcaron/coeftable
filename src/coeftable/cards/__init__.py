@@ -28,6 +28,7 @@ from coeftable.cards.regions import (
     QuantileDotplot,
     Region,
     Trend,
+    Waterfall,
     resolve_content,
 )
 from coeftable.cards.template import CardTemplate
@@ -65,6 +66,7 @@ __all__ = [
     "SelectControl",
     "TextBlock",
     "Trend",
+    "Waterfall",
     "render_adornment",
     "resolve_content",
 ]

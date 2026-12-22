@@ -606,7 +606,250 @@ Also exported: `sparkline_multi` + `Trace` for overlaid series,
 of plots, and `ResolvedRule` / `ResolvedBand` for reference lines and
 shaded intervals via each function's `annotations=` parameter. Because a
 standalone plot and a table column share one `Theme`, a report that mixes
-both stays visually consistent.
+both stays visually consistent. `waterfall` is covered in its own section
+below.
+
+## Waterfall plots
+
+A waterfall shows how separate changes add up to a total: each step is a bar
+that starts where the previous one ended, and the last bar is the total.
+`coeftable.plots.waterfall` returns an `<svg>` string; the card region
+`coeftable.cards.Waterfall` takes the same keywords except `theme` and
+`width`, which the card supplies, and renders the same plot. The entries
+`Step`, `Subtotal` and `Level` are exported from `coeftable.plots`, not from
+the top-level `coeftable` namespace.
+
+```python
+import coeftable as ct
+from coeftable.cards import Card, Waterfall
+from coeftable.plots import Step, waterfall
+
+steps = [
+    Step("Traffic", 5.2),
+    Step("Conversion rate", 4.1),
+    Step("Avg order value", -1.6),
+]
+pp = ct.Number(decimals=1, suffix=" pp")
+svg = waterfall(steps, fmt=pp)
+card = Card("Revenue", content=[Waterfall(steps)])
+html = card.as_raw_html()
+```
+
+Each change is entered once; the total is their sum, so the bars always chain
+to it. Step values carry an explicit sign. Colours follow the sign and
+`direction=` (`"higher_is_better"` by default, `"lower_is_better"` or
+`"neutral"`): they show which way a step moved, not whether it is
+significant. `Step(..., role="neutral")` overrides one bar.
+
+To build steps from a dataframe, use a list comprehension. Iterating the two
+columns works the same for polars and pandas:
+
+```python
+import polars as pl
+
+from coeftable.plots import Step
+
+drivers = pl.DataFrame({
+    "driver": ["Traffic", "Conversion rate", "Avg order value"],
+    "contribution": [5.2, 4.1, -1.6],
+})
+steps = [Step(label, value) for label, value in zip(drivers["driver"], drivers["contribution"])]
+```
+
+**Pass unrounded steps and let `fmt` round.** `observed_total=` names the
+measured total; when the steps do not add up to it, a residual step
+(`residual_label=`, default `"Unexplained"`) covers the gap, so the total bar
+shows the measured value. The residual is drawn only when the gap does not
+format to zero under `fmt`, so cent-level noise in warehouse data draws
+nothing. Steps rounded before they are passed in turn rounding error into a
+gap the chart has to show.
+
+**Layout.** `orientation="horizontal"` (the default) draws one row per bar
+and keeps long labels readable in a card; `orientation="vertical"` draws one
+column per bar and suits wide containers, since labels under narrow columns
+are clipped. A vertical chart needs room for each whole value in its column
+and refuses a `width` without it; use the horizontal layout in narrow
+containers. Passing `start=Level(...)` switches to a level axis: a start
+bar, the changes, and an end bar at start plus every change, in place of the
+total. That is the only axis allowed to exclude 0, and when it does it draws
+a break mark across the axis and the bars drawn from the base (the two level
+bars and any subtotals).
+
+```python
+import coeftable as ct
+from coeftable.plots import Level, Step, Subtotal, waterfall
+
+bridge = waterfall(
+    [
+        Step("New customers", 84_250.40),
+        Step("Churn", -31_480.15),
+        Subtotal("Net customers"),
+        Step("Price", 22_310.75),
+    ],
+    observed_total=78_900.00,
+    start=Level("Q1 revenue", 1_200_000.00, "Q2 revenue"),
+    fmt=ct.Number(decimals=0, prefix="$"),
+)
+```
+
+Here the steps add up to $75,081 against a measured $78,900, so an
+"Unexplained" step of +$3,819 sits before the "Q2 revenue" bar.
+
+A `Subtotal` draws a bar from the base to the running total at its position.
+`order="magnitude"` sorts steps by descending absolute value.
+`max_steps=k` keeps the `k` largest steps and folds the rest into one
+"N others" bar after them; nothing folds unless at least two steps would.
+When the folded steps have both signs the label shows the split, e.g.
+`3 others +2.9 / -0.3`, and the tooltip lists every folded step, so
+offsetting drivers do not disappear into a small net. Sorting and folding
+move steps across a subtotal, so neither combines with `Subtotal`; the
+residual always stays last. `domain=(low, high)` fixes the axis, e.g. to give
+several waterfall cards in a `CardGrid` one scale; on a change axis it must
+contain 0.
+
+**Uncertainty.** coeftable draws the uncertainty it is given and never
+estimates it:
+
+| You pass | Steps | Residual, fold, subtotal | Total (or end bar) |
+|---|---|---|---|
+| Values only | No whiskers | No whiskers | No whisker |
+| `Step(..., interval=(lo, hi))`; optional `total_interval=` | Whiskers as given, asymmetric allowed | No whiskers | Only from `total_interval` |
+| `Step(..., samples=draws)` | Bar = mean of the draws; whisker = `ci` quantile range | Per-draw sums, then quantiles | Per-draw totals, then quantiles |
+
+Intervals and samples do not mix in one chart, and `total_interval` belongs
+to the interval path. A step with an interval or draws is coloured by whether
+that range includes 0, as in forest plots; one that does is muted and its
+value gets a ` · ns` suffix when it fits; the tooltip always shows it. A
+footnote names the interval: `ci_label` defaults to `"90% interval"` for
+draws (from `ci=0.9`) and to `"interval"` for supplied intervals, whose level
+coeftable cannot know.
+
+```python
+import coeftable as ct
+from coeftable.plots import Step, waterfall
+
+# Position i in every list comes from posterior draw i.
+draws = {
+    "Traffic": [4.8, 5.5, 5.1, 6.0, 4.6, 5.3, 5.0, 5.7],
+    "Conversion rate": [4.4, 3.6, 4.0, 4.9, 3.5, 4.2, 3.9, 4.3],
+    "Avg order value": [-1.9, -1.2, -1.7, -1.4, -1.8, -1.0, -2.1, -1.6],
+}
+svg = waterfall(
+    [Step(label, samples=values) for label, values in draws.items()],
+    ci=0.8,
+    fmt=ct.Number(decimals=1, suffix=" pp"),
+)
+```
+
+**Draws must be joint.** Draw *i* of every step must come from the same
+posterior draw or bootstrap replicate. coeftable checks that every step has
+the same number of finite draws; it cannot check that they are joint, and
+independently sampled draws give a plausible-looking but wrong total
+interval. The total's interval comes from per-draw totals rather than from
+combining step intervals, because steps are usually correlated. Bars are
+means rather than medians because medians do not add up, so median bars
+would not chain to the total.
+
+**Narrower scope.** There is no `CoefTable` waterfall column: each bar starts
+where the previous one ended, so a waterfall's rows depend on each other,
+which conflicts with sorting, `groups`, `nest` and `split_columns`. To put a
+waterfall in a table cell, place a card holding a `Waterfall` region with
+`.card(...)`. Waterfalls also take no `annotations=` yet; the zero line is
+built in. Tooltips are covered under [Inspect plot values](#inspect-plot-values).
+
+### From a driver tree (experimental)
+
+`coeftable.graph.DriverWaterfall` draws one breakout of a
+[driver tree](#driver-tree-reports-experimental) as a waterfall card. It takes
+`DriverTree`'s `series`, `titles`, `fmt` and `x`, plus one parent and one
+`Breakout`, and bridges the first observation to the last, so two
+observations are enough (slice the series to bridge another pair):
+
+```python
+import coeftable as ct
+from coeftable.graph import DriverWaterfall
+from coeftable.graph.breakout import Breakout
+
+series = {
+    "revenue": (120_000.0, 127_348.0),
+    "sessions": (50_000.0, 52_000.0),
+    "conversion": (0.030, 0.031),
+    "aov": (80.0, 79.0),
+}
+titles = {
+    "revenue": "Revenue",
+    "sessions": "Sessions",
+    "conversion": "Conversion rate",
+    "aov": "Avg order value",
+}
+funnel = Breakout(key="funnel", label="by funnel", children=("sessions", "conversion", "aov"))
+
+card = DriverWaterfall(
+    series,
+    titles,
+    "revenue",
+    funnel,
+    ct.Number(decimals=1, suffix=" pp"),
+    x=[0, 1],
+    period_label=lambda i: f"Q{int(i) + 1}",
+    level_fmt=ct.Number(decimals=0),
+)
+html = card.as_raw_html()
+```
+
+The card is titled with the parent, subtitled `120,000 → 127,348 · Q1 → Q2`,
+and shows the parent's percent change (omitted when its first level is not
+positive), the operator badge, and the waterfall: Sessions +4.0 pp,
+Conversion rate +3.4 pp, Avg order value -1.3 pp, total +6.1 pp. As with
+`DriverTree`, `op` may be omitted and is inferred from the series.
+
+`units="percent"` (the default) gives each step in percentage points of the
+parent's change, the tree's wire contribution. `units="absolute"` gives it in
+the parent's own units (points × the parent's first level ÷ 100), and
+`units="level"` draws those absolute steps on a level axis from the first
+level to an end bar at the first level plus the total, with bars labelled by
+`period_label`. Without `samples`, the end bar is the last level (to within
+`fmt`'s rounding) except for a `×` breakout within tolerance (below). `fmt`
+formats the steps either way, so
+choose one that matches `units`. `subtotals={"Funnel": "conversion"}` adds a
+subtotal after a child; `orientation`, `order`, `max_steps`, `ci`, `domain`
+and `tooltip` work as for `waterfall`.
+
+**Same numbers as the tree.** Without `intervals` or `samples`, the step
+values, their colours and the `×` gap badge equal `DriverTree`'s wire
+contributions, node colours and badge for the same breakout. (With only two
+observations, which `DriverTree` does not accept, a step is coloured by its
+child's own change.) One difference: the tree adds an "Unattributed" card to a
+`+` breakout only when the children miss the parent by more than 0.5% of its
+level, averaged over the periods or at either endpoint, whichever is larger.
+The waterfall adds an "Unattributed" step whenever the gap does not format to
+zero under `fmt`, so for a `+` breakout its total bar equals the observed
+change to within `fmt`'s rounding (a gap that formats to zero draws no
+residual, and the bar is the plain sum of the steps). A `×` breakout never
+gets a residual step. Past that 0.5% tolerance it gets the gap badge, as in
+the tree, and the total bar equals the observed change. Within the tolerance
+the total bar is the change the children imply, and each endpoint may miss
+the parent by up to 0.5%, so the headline percent can differ from the total
+bar by up to about 1% of the parent's end-to-start ratio: about 1 pp for
+small changes, more for large ones (a parent that triples can be about 3 pp
+off).
+
+`intervals={"sessions": (2.1, 5.8)}` adds whiskers per child, in `units`; a
+child with an interval is coloured by it, and one without keeps the tree's
+colour. `samples=` takes joint `(start draws, end draws)` for the parent and
+every child, and the same rule applies: draw *i* of every node must come from
+the same posterior draw or bootstrap replicate. Each draw runs the tree's
+arithmetic (whether a `×` identity holds is decided once, from `series`);
+bars are means and whiskers are quantiles, coloured as the draws imply, so
+they can differ from the tree's wire colours. With `units="level"` the start
+bar is the parent's observed first level from `series`, and the end bar is
+that level plus the mean total across draws.
+
+Use `DriverTree` to explore: alternative breakouts behind a switcher, nested
+levels, per-card trends and the noise and trade-off checks. Use
+`DriverWaterfall` to present one breakout as a single bridge, such as Q1 to
+Q2. Without `samples`, its total bar equals the observed change, to within
+`fmt`'s rounding, for `+` breakouts and for `×` breakouts past the tolerance.
 
 ## Inspect plot values
 
@@ -614,8 +857,9 @@ Pass `tooltip=ct.Tooltip()` to opt a plot into value inspection, then activate
 the composed HTML with `ct.interactive_html`. Existing renderers remain passive:
 `as_raw_html()`, `_repr_html_()`, `.gt()`, and standalone SVG strings do not
 execute scripts themselves.
-Inspection supports interval forest plots and sparklines. Quantile dotplots
-remain static across tables, standalone SVGs, and cards; a dotplot Forest
+Inspection supports interval forest plots, sparklines and waterfalls
+(`waterfall`, the card `Waterfall` region and `DriverWaterfall`). Quantile
+dotplots remain static across tables, standalone SVGs, and cards; a dotplot Forest
 rejects `tooltip` instead of silently ignoring it.
 
 ```python
@@ -676,13 +920,45 @@ outer sequence means no extras on any trace. `Trace` remains unchanged.
 Direct plots/regions reject unresolved `Tooltip.fields`; extra values without
 an enabled tooltip raise `SpecError`.
 
+**Waterfalls.** `waterfall` and `Waterfall` take `tooltip_values` with one
+value per `Step`, in input order; subtotal, residual and total bars take none.
+Each value stays with its step through `order="magnitude"`. A folded step's
+extras are not shown: the fold bar lists its members with their values
+instead. Change bars also show their share of the total change (omitted when
+the total change formats to zero) and the running total they reach.
+`DriverWaterfall` takes one value per child of its breakout, lists each
+child's own percent change first, and labels the primary value
+"Contribution" unless `value_label` is set.
+
+```python
+import coeftable as ct
+from coeftable.cards import Card, Waterfall
+from coeftable.plots import Step
+
+card = Card("Revenue", content=[
+    Waterfall(
+        data=[Step("Traffic", 5.2), Step("Conversion rate", 4.1), Step("Avg order value", -1.6)],
+        fmt=ct.Number(decimals=1, suffix=" pp"),
+        tooltip=ct.Tooltip(value_label="Contribution"),
+        tooltip_values=[
+            ct.TooltipValues("Own change", [8.1, 3.9, -1.4], fmt=ct.Percent(decimals=1, signed=True)),
+        ],
+    ),
+])
+document = ct.interactive_html(card.as_raw_html(), full_document=True)
+```
+
 **Selection and formatting.** Move anywhere horizontally inside the plot's
 data area, or drag, to select the nearest observed x. Midpoint ties choose
 the smaller x. Missing y displays “Missing”; an arm without that exact x
 displays “No observation”. Duplicate observations at one x remain separate.
 No interpolation or substitution from another date. Off-scale values keep
-their actual values and an above/below (forest: left/right) indication.
+their actual values and an above/below indication (left/right for forest plots
+and horizontal waterfalls).
 Forest plots expose their one interval anywhere in the data area.
+Waterfalls select the nearest bar instead: a horizontal waterfall selects
+along y (move up and down its rows), a vertical one along x. Left/Right still
+step bar by bar, in drawing order.
 
 `Tooltip(fmt=..., x_fmt=...)` overrides observation value/interval and x
 formatters independently. Otherwise the primary plot/region formatter is used
@@ -933,10 +1209,12 @@ experimental.
 
 ## Driver-tree reports (experimental)
 
-`coeftable.graph.DriverTree` is the composition root over the metric-tree
+`coeftable.graph.DriverTree` assembles a whole report over the metric-tree
 layer: give it level series and a decomposition per parent, and it builds the
 cards, wires, and layout itself, plus three opt-in honesty checks a hand-built
-`MetricTree` graph would otherwise have to redo per node. The API is
+`MetricTree` graph would otherwise have to redo per node. `DriverWaterfall`
+draws one of the same decompositions as a waterfall card; see
+[From a driver tree](#from-a-driver-tree-experimental). The API is
 experimental and may change; it is deliberately not exported from the
 top-level `coeftable` namespace yet.
 

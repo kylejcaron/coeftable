@@ -158,12 +158,15 @@
     panel.style.backgroundColor = data.colors.surface;
     panel.style.color = data.colors.text;
     panel.style.borderColor = data.colors.axis;
+    const alongY = data.axis === "y", at = data.kind === "sparkline" ? xs[index][1] : null;
     if (data.kind === "sparkline") {
-      panel.append(node("div", "ct-tooltip-x", `${data.labels.x}: ${selected[0].x_text}`));
+      const heading = data.labels.x ? `${data.labels.x}: ${selected[0].x_text}` : selected[0].x_text;
+      panel.append(node("div", "ct-tooltip-x", heading));
     }
     clearGuide(svg);
     if (data.kind === "sparkline") {
-      svgMark(svg, "line", {x1:xs[index][1], x2:xs[index][1], y1:r.top, y2:r.bottom,
+      const ends = alongY ? {x1:r.left, x2:r.right, y1:at, y2:at} : {x1:at, x2:at, y1:r.top, y2:r.bottom};
+      svgMark(svg, "line", {...ends,
         stroke:data.colors.axis, "stroke-width":1, "stroke-dasharray":"2,2"}, "ct-tooltip-guide");
     }
     for (const trace of data.traces) {
@@ -196,7 +199,8 @@
     state.target.setAttribute("aria-describedby", panel.id);
     panel.style.left = "8px";
     panel.style.top = "8px";
-    const anchor = new DOMPoint(data.kind === "sparkline" ? xs[index][1] : (r.left+r.right)/2, r.bottom).matrixTransform(matrix);
+    const anchor = (alongY ? new DOMPoint(r.left, at) :
+      new DOMPoint(at ?? (r.left+r.right)/2, r.bottom)).matrixTransform(matrix);
     const box = panel.getBoundingClientRect();
     const left = Math.max(8, Math.min(innerWidth-box.width-8, anchor.x+10));
     const top = Math.max(8, Math.min(innerHeight-box.height-8, anchor.y+8));
@@ -244,7 +248,7 @@
     const local = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
     const r = state.data.rect;
     if (active?.capture == null && (local.x < r.left || local.x > r.right || local.y < r.top || local.y > r.bottom)) return;
-    render(svg, state, state.data.kind === "forest" ? 0 : nearest(state.xs, local.x));
+    render(svg, state, state.data.kind === "forest" ? 0 : nearest(state.xs, state.data.axis === "y" ? local.y : local.x));
     if (active && (event.pointerType === "mouse" || event.type === "pointerdown")) {
       active.touchHeld = false;
     }

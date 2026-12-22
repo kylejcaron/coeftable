@@ -495,6 +495,7 @@ def test_graph_export_surface_is_exact_and_top_level_excludes_graph():
         "CausalGraph",
         "ControlRef",
         "DriverTree",
+        "DriverWaterfall",
         "EdgeKind",
         "EdgeStyle",
         "EventFlow",
@@ -516,7 +517,7 @@ def test_graph_export_surface_is_exact_and_top_level_excludes_graph():
         "TimelineEvent",
         "Wire",
     }
-    assert len(coeftable.graph.__all__) == 25
+    assert len(coeftable.graph.__all__) == 26
     assert set(coeftable.graph.__all__) == expected
     for name in expected:
         assert hasattr(coeftable.graph, name)
@@ -763,7 +764,19 @@ def test_graph_measure_uses_rebound_theme_sensitive_heights():
 def test_every_graph_module_imports_only_foundation_or_cards_roots():
     package_dir = Path(coeftable.graph.__file__).parent
     src_root = package_dir.parent.parent
-    allowed = {"graph", "cards", "theme", "format", "svg", "annotations", "errors"}
+    allowed = {
+        "graph",
+        "cards",
+        "theme",
+        "format",
+        "svg",
+        "annotations",
+        "errors",
+        # Foundation-layer plot modules `DriverWaterfall` draws through.
+        "waterfall",
+        "_waterfall_svg",
+        "tooltips",
+    }
     modules = sorted(package_dir.rglob("*.py"))
     assert modules
     for module in modules:
