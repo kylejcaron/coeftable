@@ -1645,8 +1645,9 @@ A jump that stands clearly apart from the child's other changes does not count
 as usual movement, so a launch that lifts a steady metric shows. This needs some
 history to compare with. With 4 periods or fewer a single jump is muted, and
 with fewer than about 13 so, usually, is a change that builds up over two or
-three periods. Jumps that mostly undo each other, as in a metric that switches
-between two levels, do count as usual movement.
+three periods. Jumps that keep undoing each other do count as usual movement, as
+in a metric that switches between two levels or has a promotion every few weeks.
+A single spike that comes straight back does not.
 
 This band is a rule of thumb, not a confidence interval or a statistical test.
 It makes no allowance for seasonality, and a seasonal swing inside the window
