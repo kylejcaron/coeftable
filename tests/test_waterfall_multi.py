@@ -1,0 +1,324 @@
+"""Several waterfalls on one axis: shared steps, colour by group, tooltips and refusals."""
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from itertools import chain
+from typing import Any
+from xml.etree import ElementTree as ET
+
+import pandas as pd
+import polars as pl
+import pyarrow as pa
+import pytest
+
+from coeftable.cards import GroupedWaterfall
+from coeftable.cards.chrome import DEFAULT_CHROME
+from coeftable.errors import SpecError
+from coeftable.format import Number
+from coeftable.plots import Step, Subtotal, Tooltip, TooltipField, waterfall_multi
+from coeftable.theme import BLUE, DEFAULT, MONO, Theme
+from coeftable.waterfall import Bar, GroupedLayout, layout_waterfall, layout_waterfalls
+
+type Groups = Mapping[Any, Sequence[Step | Subtotal]]
+
+Q12 = [("Traffic", 5.2), ("Conversion rate", 4.1), ("Avg order value", -1.6), ("Returns", 0.7)]
+Q23 = [("Traffic", 2.0), ("Conversion rate", -0.8), ("Avg order value", 1.9), ("Returns", 0.3)]
+NAMES = ("Q1 → Q2", "Q2 → Q3")
+GROUPS: Groups = {
+    name: [Step(*step) for step in steps] for name, steps in zip(NAMES, (Q12, Q23), strict=True)
+}
+COLUMNS: dict[str, Any] = {"label": "driver", "value": "change", "series": "period"}
+FMT = Number(decimals=1)
+
+
+def _rows() -> dict[str, list[Any]]:
+    """Return `GROUPS` as interleaved rows, the second period's steps in reverse."""
+    rows = chain.from_iterable(
+        ((NAMES[0], *first), (NAMES[1], *second))
+        for first, second in zip(Q12, reversed(Q23), strict=True)
+    )
+    period, driver, change = zip(*rows, strict=True)
+    note = [f"{name[:2]} {step}" for name, step in zip(period, driver, strict=True)]
+    return {"period": [*period], "driver": [*driver], "change": [*change], "note": note}
+
+
+def _unchecked(value: Any) -> Any:
+    """Pass an argument that a type checker would reject."""
+    return value
+
+
+def _layout(groups: Groups, **options: Any) -> GroupedLayout:
+    defaults: dict[str, Any] = {
+        "name": "waterfall_multi",
+        "fmt": FMT,
+        "observed_total": None,
+        "residual_label": "Unexplained",
+        "total_label": "Total change",
+        "order": "given",
+        "max_steps": None,
+        "ci": 0.9,
+        "ci_label": None,
+        "domain": None,
+    }
+    return layout_waterfalls(groups, **defaults | options)
+
+
+def _bars(layout: GroupedLayout, group: int) -> list[Bar]:
+    return [bar for row in layout.rows if (bar := row.bars[group]) is not None]
+
+
+def _classed(svg: str, name: str) -> list[ET.Element]:
+    root = ET.fromstring(svg)  # noqa: S314 - generated SVG
+    return [el for el in root.iter() if name in el.get("class", "").split()]
+
+
+def _fills(svg: str) -> list[str | None]:
+    return [bar.get("fill") for bar in _classed(svg, "ct-wf-bar")]
+
+
+def _texts(svg: str) -> list[str]:
+    root = ET.fromstring(svg)  # noqa: S314 - generated SVG
+    return ["".join(el.itertext()) for el in root.iter() if el.tag.endswith("}text")]
+
+
+def _traces(svg: str) -> list[dict[str, Any]]:
+    return json.loads(ET.fromstring(svg).attrib["data-ct-tooltip"])["traces"]  # noqa: S314
+
+
+@pytest.mark.parametrize(
+    ("groups", "observed"),
+    [
+        (GROUPS, {}),
+        (GROUPS, {NAMES[1]: 4.0}),
+        (
+            {
+                "a": [Step("x", 1.0, interval=(-1, 2)), Step("y", 2.0)],
+                "b": [Step("x", 3.0), Step("y", -1.0, interval=(-2, -0.5))],
+            },
+            {},
+        ),
+        (
+            {
+                "a": [Step("x", samples=[1, 2, 3]), Step("y", samples=[2, 0, 1])],
+                "b": [Step("x", samples=[4, 5]), Step("y", samples=[-1, -3])],
+            },
+            {"b": 9.0},
+        ),
+        (
+            {name: [*steps[:2], Subtotal("Visits"), *steps[2:]] for name, steps in GROUPS.items()},
+            {},
+        ),
+    ],
+    ids=["plain", "observed-total", "intervals", "samples", "subtotals"],
+)
+def test_each_group_matches_its_own_waterfall(groups, observed):
+    layout = _layout(groups, observed_total=observed)
+    alone = [
+        layout_waterfall(steps, fmt=FMT, observed_total=observed.get(name))
+        for name, steps in groups.items()
+    ]
+    assert [_bars(layout, index) for index in range(2)] == [list(one.bars) for one in alone]
+    assert layout.domain[0] == min(one.domain[0] for one in alone)
+    assert layout.domain[1] == max(one.domain[1] for one in alone)
+
+
+def test_shared_ranking_and_fold():
+    # The largest change in either group ranks the steps A 5, C 4, B 1, D 0.2.
+    groups = {
+        "one": [Step("A", 5), Step("B", 1), Step("C", 0.1), Step("D", 0.2)],
+        "two": [Step("D", 0.1), Step("C", 4), Step("B", 0.2), Step("A", 0.1)],
+    }
+    ranked = _layout(groups, order="magnitude")
+    assert [row.label for row in ranked.rows] == ["A", "C", "B", "D", "Total change"]
+    assert [bar.source_index for bar in _bars(ranked, 1)] == [3, 1, 2, 0, None]
+
+    folded = _layout(groups, max_steps=2)
+    assert [(row.kind, row.label) for row in folded.rows[:3]] == [
+        ("step", "A"),
+        ("step", "C"),
+        ("fold", "2 others"),
+    ]
+    assert [_bars(folded, group)[2].members for group in range(2)] == [
+        (("B", 1.0), ("D", 0.2)),
+        (("B", 0.2), ("D", 0.1)),
+    ]
+
+
+def test_residual_in_one_group():
+    layout = _layout(GROUPS, observed_total={NAMES[1]: 4.0})
+    *_, residual, total = layout.rows
+    assert residual.kind == "residual"
+    assert residual.bars[0] is None
+    assert residual.bars[1] is not None
+    assert residual.bars[1].value == pytest.approx(0.6)
+    assert [bar and bar.end for bar in total.bars] == pytest.approx([8.4, 4.0])
+
+
+@pytest.mark.parametrize(
+    "frame", [pl.DataFrame, pd.DataFrame, pa.table], ids=["polars", "pandas", "pyarrow"]
+)
+def test_frame_mapping_and_card_agree(frame):
+    drawn = waterfall_multi(frame(_rows()), **COLUMNS, width=520)
+    assert drawn == waterfall_multi(GROUPS, width=520)
+
+    tooltip = Tooltip(fields=[TooltipField("note")])
+    region = GroupedWaterfall(frame(_rows()), **COLUMNS, tooltip=tooltip)
+    # A copy with another option keeps the dataframe's tooltip values.
+    for card, options in ((region, {}), (replace(region, max_steps=2), {"max_steps": 2})):
+        (plot,) = card.resolve(width=520, theme=BLUE, chrome=DEFAULT_CHROME)
+        assert plot.svg == waterfall_multi(
+            frame(_rows()), **COLUMNS, tooltip=tooltip, theme=BLUE, width=520, **options
+        )
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+@pytest.mark.parametrize("names", [NAMES, (2026, 2025), (True, False)], ids=str)
+def test_colour_is_the_group(orientation, names):
+    groups = dict(zip(names, GROUPS.values(), strict=True))
+    options: dict[str, Any] = {"orientation": orientation, "tooltip": Tooltip()}
+    svg = waterfall_multi(groups, **options)
+    colors = [trace["color"] for trace in _traces(svg)]
+    assert len(set(colors)) == 2
+    assert _fills(svg) == colors * 5
+    assert [text for text in _texts(svg) if text in map(str, names)] == [*map(str, names)]
+    assert [trace["label"] for trace in _traces(svg)] == [*map(str, names)]
+
+    chosen = waterfall_multi(groups, **options, series_colors={names[1]: "#123456"})
+    assert _fills(chosen) == [colors[0], "#123456"] * 5
+    assert [trace["color"] for trace in _traces(chosen)] == [colors[0], "#123456"]
+
+
+@pytest.mark.parametrize("theme", [DEFAULT, BLUE, MONO], ids=["default", "blue", "mono"])
+def test_default_colours_leave_out_red_and_green(theme: Theme):
+    steps = [Step("a", 1.0), Step("b", 2.0)]
+    fills = _fills(waterfall_multi(dict.fromkeys("wxyz", steps), theme=theme))
+    assert len(set(fills)) == 4
+    assert set(fills) <= set(theme.series_palette) - {"#2CA02C", "#D62728", "#66C2A5", "#A6D854"}
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_undecided_step_is_marked_and_fainter(orientation):
+    groups = {
+        "a": [Step("x", 1.0, interval=(-1, 2)), Step("y", 2.0, interval=(1, 3))],
+        "b": [Step("x", 1.5, interval=(1, 2)), Step("y", 3.0)],
+    }
+    svg = waterfall_multi(groups, orientation=orientation, fmt=FMT)
+    assert [text for text in _texts(svg) if "ns" in text] == ["+1.0 · ns"]
+    undecided, *decided = [
+        float(bar.attrib["fill-opacity"])
+        for bar in _classed(svg, "ct-wf-bar")
+        if bar.get("data-kind") == "step"
+    ]
+    assert undecided < min(decided)
+    assert len(_classed(svg, "ct-wf-whisker")) == 3
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_arrows_point_where_each_step_ends(orientation):
+    svg = waterfall_multi(
+        {"a": [Step("x", 5.0), Step("y", -2.0)], "b": [Step("x", -4.0), Step("y", 3.0)]},
+        orientation=orientation,
+    )
+    along = 0 if orientation == "horizontal" else 1
+    ahead = 1 if orientation == "horizontal" else -1  # y grows downwards
+    directions = []
+    for arrow in _classed(svg, "ct-wf-arrow"):
+        tail, tip, _ = (point.split() for point in arrow.attrib["d"][1:].split(" L"))
+        directions.append((float(tip[along]) - float(tail[along])) * ahead > 0)
+    assert directions == [True, False, False, True]
+
+
+def test_legend_shows_long_names_in_full():
+    names = [
+        f"{season} campaign against the {season} before it" for season in ("Spring", "Autumn")
+    ]
+    svg = waterfall_multi(dict(zip(names, GROUPS.values(), strict=True)), width=230)
+    shown = " ".join(_texts(svg))
+    assert all(name in shown for name in names)
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_tooltip_lists_every_group(orientation):
+    svg = waterfall_multi(
+        pl.DataFrame(_rows()),
+        **COLUMNS,
+        observed_total={NAMES[1]: 4.0},
+        orientation=orientation,
+        tooltip=Tooltip(fields=[TooltipField("note")]),
+    )
+    first, second = (trace["points"] for trace in _traces(svg))
+    assert (first[-1]["x"], first[-1]["px"]) == (second[-1]["x"], second[-1]["px"])
+    residual = second[-2]
+    assert residual["x_text"] == "Unexplained"
+    assert residual["x"] not in [point["x"] for point in first]
+    # The second period lists its steps in reverse; each note names its own row.
+    for period, points in (("Q1", first), ("Q2", second)):
+        assert [dict(point["extras"])["note"] for point in points[:4]] == [
+            f"{period} {step}" for step, _ in Q12
+        ]
+
+
+STEPS = GROUPS[NAMES[0]]
+FRAME = pl.DataFrame(_rows())
+
+
+@pytest.mark.parametrize("surface", [waterfall_multi, GroupedWaterfall])
+@pytest.mark.parametrize(
+    ("data", "keywords", "message"),
+    [
+        (FRAME, {"label": "driver", "value": "change"}, "needs series"),
+        (GROUPS, {"series": "period"}, "series can be used only with a dataframe"),
+        (GROUPS, {"tooltip": Tooltip(fields=[TooltipField("note")])}, "fields.*dataframe"),
+        (STEPS, {}, "mapping of group name"),
+        ({"a": STEPS}, {}, "at least two groups"),
+        ({"a": STEPS, "b": []}, {}, "group 'b' has no steps"),
+        ({"a": STEPS, "b": ["Traffic"]}, {}, "group 'b'.*Step or Subtotal"),
+        (
+            {NAMES[0]: STEPS, NAMES[1]: STEPS[:3]},
+            {},
+            "group 'Q2 → Q3' has no step 'Returns'; add it with a change of 0",
+        ),
+        ({"a": STEPS[:3], "b": STEPS}, {}, "group 'a' has no step 'Returns'"),
+        ({"a": STEPS, "b": [*STEPS, STEPS[0]]}, {}, "group 'b'.*'Traffic' more than once"),
+        (
+            {"a": [*STEPS[:1], Subtotal("S"), *STEPS[1:]], "b": STEPS},
+            {},
+            "group 'b'.*after step 'Traffic'",
+        ),
+        (
+            {"a": [Step("x", 1, interval=(0, 2))], "b": [Step("x", samples=[1, 2])]},
+            {},
+            "group 'b'.*samples.*group 'a'",
+        ),
+        (
+            pl.concat([FRAME, FRAME[-1:]]),
+            COLUMNS,
+            "group 'Q2 → Q3'.*'Traffic' appears more than once",
+        ),
+        (FRAME.with_columns(period=None), COLUMNS, "'period' is missing a value in row 0"),
+        (GROUPS, {"observed_total": {"Q3": 4.0}}, r"observed_total names 'Q3'.*Q1 → Q2"),
+        (GROUPS, {"observed_total": 4.0}, "observed_total must be a mapping"),
+        (GROUPS, {"observed_total": {NAMES[1]: [4.0]}}, "'Q2 → Q3'.*finite number"),
+        (GROUPS, {"series_colors": ["red"]}, "series_colors must be a mapping"),
+        (GROUPS, {"max_steps": 0}, "max_steps"),
+        (GROUPS, {"domain": (1, 9)}, "domain must contain 0"),
+        (GROUPS, {"orientation": "diagonal"}, "orientation"),
+    ],
+)
+def test_refused(surface, data, keywords, message):
+    with pytest.raises(SpecError, match=rf"(?s)^{surface.__name__}\b.*{message}"):
+        surface(_unchecked(data), **keywords)
+
+
+@pytest.mark.parametrize(
+    ("keywords", "message"),
+    [
+        ({"orientation": "vertical", "width": 200}, 'use orientation="horizontal"'),
+        ({"width": 60}, "width.*too narrow"),
+        ({"height": 100}, r"height \(100\)"),
+    ],
+)
+def test_refuses_a_size_without_room(keywords, message):
+    with pytest.raises(SpecError, match=f"^waterfall_multi: .*{message}"):
+        waterfall_multi(GROUPS, **keywords)

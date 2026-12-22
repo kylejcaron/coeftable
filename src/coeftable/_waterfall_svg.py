@@ -113,7 +113,14 @@ def _shows_level(bar: Bar, *, level: bool) -> bool:
     return bar.kind in _LEVEL_KINDS or (level and bar.kind == "subtotal")
 
 
-def _value_text(bar: Bar, fmt: Format, *, level: bool, room: float) -> str:
+def _undecided(bar: Bar) -> bool:
+    """Whether a step was judged, by its interval, draws or role, and found inconclusive."""
+    return bar.kind == "step" and bar.role == "inconclusive" and bar.judged
+
+
+def _value_text(
+    bar: Bar, fmt: Format, *, level: bool, room: float, font: float = _LABEL_FONT
+) -> str:
     """Signed change for step-like bars, plain levels; judged inconclusive steps marked.
 
     The number is never clipped: when it and the ``· ns`` marker overflow `room`, the
@@ -122,9 +129,9 @@ def _value_text(bar: Bar, fmt: Format, *, level: bool, room: float) -> str:
     if _shows_level(bar, level=level):
         return _formatted(fmt, bar.value)
     number = _signed(fmt, bar.value)
-    if bar.kind == "step" and bar.role == "inconclusive" and bar.judged:
+    if _undecided(bar):
         marked = f"{number} \u00b7 ns"
-        if _text_width(marked) <= room + _FIT_SLACK:
+        if _text_width(marked, font) <= room + _FIT_SLACK:
             return marked
     return number
 
@@ -268,8 +275,10 @@ def _value_color(bar: Bar, theme: Theme) -> str:
     return theme.text
 
 
-def _bar_rect(bar: Bar, theme: Theme, x: float, y: float, width: float, height: float) -> str:
-    color = _attr(theme.color(bar.role))
+def _bar_rect(
+    bar: Bar, color: str, opacity: float, x: float, y: float, width: float, height: float
+) -> str:
+    color = _attr(color)
     outline = (
         f' stroke="{color}" stroke-width="1" stroke-dasharray="{_DASH_ARRAY["dashed"]}"'
         if bar.kind == "residual"
@@ -278,15 +287,64 @@ def _bar_rect(bar: Bar, theme: Theme, x: float, y: float, width: float, height: 
     return (
         f'<rect class="ct-wf-bar" data-kind="{bar.kind}" x="{x:.2f}" y="{y:.2f}" '
         f'width="{width:.2f}" height="{height:.2f}" fill="{color}" '
-        f'fill-opacity="{_FILL_OPACITY[bar.kind]:g}"{outline}/>'
+        f'fill-opacity="{opacity:g}"{outline}/>'
     )
 
 
-def _connector(x1: float, y1: float, x2: float, y2: float, theme: Theme) -> str:
+def _row_bar(
+    bar: Bar,
+    domain: tuple[float, float],
+    project: Callable[[float], float],
+    top: float,
+    thickness: int,
+    color: str,
+    opacity: float,
+) -> str:
+    """One horizontal bar, fading out past each domain bound it crosses."""
+    low, high = domain
+    a, b = sorted((bar.start, bar.end))
+    x0, x1 = project(_clamp(a, domain)), project(_clamp(b, domain))
+    drawn = _bar_rect(bar, color, opacity, x0, top, max(x1 - x0, 1.0), thickness)
+    if b > high:
+        drawn += _fade_cap(project(high), top, _CLIP_MARGIN, thickness, color, flip=False)
+    if a < low:
+        left = project(low) - _CLIP_MARGIN
+        drawn += _fade_cap(left, top, _CLIP_MARGIN, thickness, color, flip=True)
+    return drawn
+
+
+def _column_bar(
+    bar: Bar,
+    domain: tuple[float, float],
+    project: Callable[[float], float],
+    left: float,
+    thickness: int,
+    color: str,
+    opacity: float,
+) -> str:
+    """One vertical bar, fading out past each domain bound it crosses."""
+    low, high = domain
+    a, b = sorted((bar.start, bar.end))
+    top, bottom = project(_clamp(b, domain)), project(_clamp(a, domain))
+    drawn = _bar_rect(bar, color, opacity, left, top, thickness, max(bottom - top, 1.0))
+    if b > high:
+        above = project(high) - _CLIP_MARGIN
+        drawn += _fade_cap(left, above, _CLIP_MARGIN, thickness, color, flip=True, vertical=True)
+    if a < low:
+        drawn += _fade_cap(
+            left, project(low), _CLIP_MARGIN, thickness, color, flip=False, vertical=True
+        )
+    return drawn
+
+
+def _connector(
+    x1: float, y1: float, x2: float, y2: float, color: str, opacity: float | None = None
+) -> str:
+    faded = "" if opacity is None else f' stroke-opacity="{opacity:g}"'
     return (
         f'<line class="ct-wf-connector" x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" '
-        f'y2="{y2:.2f}" stroke="{_attr(theme.axis)}" stroke-width="1" '
-        f'stroke-dasharray="{_DASH_ARRAY["dashed"]}"/>'
+        f'y2="{y2:.2f}" stroke="{_attr(color)}" stroke-width="1" '
+        f'stroke-dasharray="{_DASH_ARRAY["dashed"]}"{faded}/>'
     )
 
 
@@ -297,16 +355,16 @@ def _line(x1: float, y1: float, x2: float, y2: float, color: str, width: float =
     )
 
 
-def _footnote(layout: WaterfallLayout, theme: Theme, width: int, height: int) -> str:
-    if layout.ci_label is None:
+def _footnote(ci_label: str | None, theme: Theme, width: int, height: int) -> str:
+    if ci_label is None:
         return ""
-    text = _fit(f"Whiskers: {layout.ci_label}", width, _TICK_FONT)
+    text = _fit(f"Whiskers: {ci_label}", width, _TICK_FONT)
     return _text(0, height - 4, text, theme.muted, size=_TICK_FONT, cls="ct-wf-footnote")
 
 
-def _clipped_sides(layout: WaterfallLayout) -> tuple[bool, bool]:
-    low, high = layout.domain
-    reaches = [_reach(bar) for bar in layout.bars]
+def _clipped_sides(bars: Iterable[Bar], domain: tuple[float, float]) -> tuple[bool, bool]:
+    low, high = domain
+    reaches = [_reach(bar) for bar in bars]
     return any(r[0] < low for r in reaches), any(r[1] > high for r in reaches)
 
 
@@ -325,6 +383,151 @@ def _labels(layout: WaterfallLayout, fmt: Format, room: float) -> list[str]:
             gross if gross is not None and _text_width(gross) <= room + _FIT_SLACK else bar.label
         )
     return labels
+
+
+class _SideColumns(NamedTuple):
+    """The text beside a horizontal plot, and the width each side takes with its gap."""
+
+    labels: list[str]
+    values: list[str]
+    label_width: float
+    value_width: float
+
+
+def _side_columns(
+    width: int,
+    padding: float,
+    values: Callable[[float], list[str]],
+    labels: Callable[[float], list[str]],
+    font: float = _LABEL_FONT,
+) -> _SideColumns:
+    """Share a horizontal waterfall's width between labels, plot and values.
+
+    Values take what their whole numbers need (with the `· ns` marker when it fits),
+    then labels up to half the width, then the plot the rest; labels ellipsize only
+    to keep the plot at its minimum share. `values` and `labels` return the texts for
+    the room they are given, `padding` is the plot's own, and `font` sizes the values.
+    """
+    spare = width * (1 - _MIN_PLOT_SHARE) - padding
+    needed = max(_text_width(text, font) for text in values(0.0)) + _COLUMN_GAP
+    # Labels keep at least one glyph and its gap, so a clipped label never overruns the bars.
+    label_minimum = _text_width("x") + _COLUMN_GAP
+    if needed + label_minimum > spare + _FIT_SLACK:
+        raise SpecError(
+            f"width ({width}) is too narrow for whole values ({needed:.0f} px) and a label "
+            f"beside a plot of {_MIN_PLOT_SHARE:.0%} of the width"
+        )
+    marker_room = min(max(needed, width / 4), spare - label_minimum) - _COLUMN_GAP
+    texts = values(marker_room)
+    value_width = max(_text_width(text, font) for text in texts) + _COLUMN_GAP
+    label_room = min(width / 2, spare - value_width)
+    names = labels(label_room - _COLUMN_GAP)
+    label_width = min(max(map(_text_width, names)) + _COLUMN_GAP, label_room)
+    return _SideColumns(names, texts, label_width, value_width)
+
+
+def _bottom_axis(
+    domain: tuple[float, float],
+    left: float,
+    right: float,
+    y: float,
+    *,
+    fmt: Format,
+    theme: Theme,
+    width: int,
+) -> list[str]:
+    """Draw a horizontal waterfall's value axis at `y`, from `left` to `right`."""
+    project = _projector(domain, left, right)
+    low, high = domain
+    parts = [
+        f'<line class="ct-wf-axis" x1="{project(low):.2f}" y1="{y:.2f}" '
+        f'x2="{project(high):.2f}" y2="{y:.2f}" stroke="{_attr(theme.axis)}" '
+        f'stroke-width="0.75"/>'
+    ]
+
+    def box(value: float, text: str) -> tuple[float, float]:
+        x, size = project(value), _text_width(text, _TICK_FONT)
+        anchor = _tick_anchor(x, text, width, _TICK_FONT)
+        start = {"start": x, "middle": x - size / 2, "end": x - size}[anchor]
+        return start, start + size
+
+    ticks = _ticks(
+        domain,
+        right - left,
+        fmt,
+        lambda texts: max(_text_width(text, _TICK_FONT) for text in texts) + 6,
+        box,
+    )
+    for tick, text in ticks:
+        x = project(tick)
+        parts.append(_line(x, y, x, y + 3, theme.axis, 0.75))
+        anchor = _tick_anchor(x, text, width, _TICK_FONT)
+        parts.append(_text(x, y + 13, text, theme.muted, anchor=anchor, size=_TICK_FONT))
+    return parts
+
+
+def _gutter_ticks(
+    domain: tuple[float, float],
+    bottom: float,
+    top: float,
+    *,
+    fmt: Format,
+    width: int,
+    fits: Callable[[float], bool],
+) -> tuple[list[tuple[float, str]], float]:
+    """Choose a vertical waterfall's axis labels; return them and the gutter they need.
+
+    `fits` tells whether a gutter of the given width leaves the columns room for values.
+    """
+    project = _projector(domain, bottom, top)
+    # Tick labels stay whole within a quarter of the width: keep every k-th tick until
+    # they fit, down to the two end ticks.
+    tick_room = width / 4 - _COLUMN_GAP
+
+    def whole(text: str) -> bool:
+        size = _text_width(text, _TICK_FONT)
+        return size <= tick_room + _FIT_SLACK and fits(size + _COLUMN_GAP)
+
+    ticks = _ticks(
+        domain,
+        bottom - top,
+        fmt,
+        lambda _texts: _TICK_FONT + 4,
+        lambda value, _text: (project(value) - _TICK_FONT / 2, project(value) + _TICK_FONT / 2),
+        whole,
+    )
+
+    def widest(kept: list[tuple[float, str]]) -> float:
+        return max((_text_width(text, _TICK_FONT) for _, text in kept), default=0.0)
+
+    every = 1
+    while widest(ticks[::every]) > tick_room + _FIT_SLACK:
+        every += 1
+        if every >= max(len(ticks), 2):
+            raise SpecError(
+                f"width ({width}) is too narrow for whole axis labels "
+                f"({widest(ticks[:: every - 1]):.0f} px) in a quarter of the width; "
+                'use orientation="horizontal"'
+            )
+    ticks = ticks[::every]
+    return ticks, widest(ticks) + _COLUMN_GAP
+
+
+def _left_axis(
+    ticks: Sequence[tuple[float, str]],
+    domain: tuple[float, float],
+    project: Callable[[float], float],
+    x: float,
+    theme: Theme,
+) -> list[str]:
+    """Draw a vertical waterfall's value axis at `x`."""
+    low, high = domain
+    parts = [_line(x, project(high), x, project(low), theme.axis, 0.75)]
+    for tick, text in ticks:
+        y = project(tick)
+        parts.append(_line(x - 3, y, x, y, theme.axis, 0.75))
+        parts.append(_text(x - 5, y + 3, text, theme.muted, anchor="end", size=_TICK_FONT))
+    return parts
 
 
 def _horizontal(
@@ -346,28 +549,15 @@ def _horizontal(
             )
     thickness = min(_BAR_THICKNESS, int(pitch * 0.6))
 
-    # Values take what their whole numbers need (with the `· ns` marker when it fits),
-    # then labels up to half the width, then the plot the rest; labels ellipsize only
-    # to keep the plot at its minimum share.
-    over_low, over_high = _clipped_sides(layout)
+    over_low, over_high = _clipped_sides(bars, layout.domain)
     pad_low = _INSET + (_CLIP_MARGIN if over_low else 0)
     pad_high = _INSET + (_CLIP_MARGIN if over_high else 0)
-    spare = width * (1 - _MIN_PLOT_SHARE) - pad_low - pad_high
-    numbers = [_value_text(bar, fmt, level=level, room=0.0) for bar in bars]
-    needed = max(map(_text_width, numbers)) + _COLUMN_GAP
-    # Labels keep at least one glyph and its gap, so a clipped label never overruns the bars.
-    label_minimum = _text_width("x") + _COLUMN_GAP
-    if needed + label_minimum > spare + _FIT_SLACK:
-        raise SpecError(
-            f"width ({width}) is too narrow for whole values ({needed:.0f} px) and a label "
-            f"beside a plot of {_MIN_PLOT_SHARE:.0%} of the width"
-        )
-    marker_room = min(max(needed, width / 4), spare - label_minimum) - _COLUMN_GAP
-    values = [_value_text(bar, fmt, level=level, room=marker_room) for bar in bars]
-    value_col = max(map(_text_width, values)) + _COLUMN_GAP
-    label_room = min(width / 2, spare - value_col)
-    labels = _labels(layout, fmt, label_room - _COLUMN_GAP)
-    label_col = min(max(map(_text_width, labels)) + _COLUMN_GAP, label_room)
+    labels, values, label_col, value_col = _side_columns(
+        width,
+        pad_low + pad_high,
+        lambda room: [_value_text(bar, fmt, level=level, room=room) for bar in bars],
+        lambda room: _labels(layout, fmt, room),
+    )
     left = label_col + pad_low
     right = width - value_col - pad_high
     domain = layout.domain
@@ -382,19 +572,9 @@ def _horizontal(
         zero = project(0.0)
         parts.append(_line(zero, 0, zero, rows_bottom, theme.axis))
     for bar, centre, label, value in zip(bars, centres, labels, values, strict=True):
-        top = centre - thickness / 2
-        a, b = sorted((bar.start, bar.end))
-        x0, x1 = project(_clamp(a, domain)), project(_clamp(b, domain))
-        parts.append(_bar_rect(bar, theme, x0, top, max(x1 - x0, 1.0), thickness))
-        color = theme.color(bar.role)
-        if b > high:
-            parts.append(_fade_cap(project(high), top, _CLIP_MARGIN, thickness, color, flip=False))
-        if a < low:
-            parts.append(
-                _fade_cap(
-                    project(low) - _CLIP_MARGIN, top, _CLIP_MARGIN, thickness, color, flip=True
-                )
-            )
+        top, color = centre - thickness / 2, theme.color(bar.role)
+        opacity = _FILL_OPACITY[bar.kind]
+        parts.append(_row_bar(bar, domain, project, top, thickness, color, opacity))
         if bar.interval is not None:
             parts.append(_whisker(bar.interval, domain, project, centre, thickness, theme))
         label_color, style = _label_style(bar, theme)
@@ -421,37 +601,11 @@ def _horizontal(
         at = bars[index].end
         if low <= at <= high:
             x = project(at)
-            parts.append(
-                _connector(
-                    x, centres[index] + thickness / 2, x, centres[index + 1] - thickness / 2, theme
-                )
-            )
+            above, below = centres[index] + thickness / 2, centres[index + 1] - thickness / 2
+            parts.append(_connector(x, above, x, below, theme.axis))
 
     axis_y = rows_bottom + 2
-    parts.append(
-        f'<line class="ct-wf-axis" x1="{project(low):.2f}" y1="{axis_y:.2f}" '
-        f'x2="{project(high):.2f}" y2="{axis_y:.2f}" stroke="{_attr(theme.axis)}" '
-        f'stroke-width="0.75"/>'
-    )
-
-    def box(value: float, text: str) -> tuple[float, float]:
-        x, size = project(value), _text_width(text, _TICK_FONT)
-        anchor = _tick_anchor(x, text, width, _TICK_FONT)
-        start = {"start": x, "middle": x - size / 2, "end": x - size}[anchor]
-        return start, start + size
-
-    ticks = _ticks(
-        domain,
-        right - left,
-        fmt,
-        lambda texts: max(_text_width(text, _TICK_FONT) for text in texts) + 6,
-        box,
-    )
-    for tick, text in ticks:
-        x = project(tick)
-        parts.append(_line(x, axis_y, x, axis_y + 3, theme.axis, 0.75))
-        anchor = _tick_anchor(x, text, width, _TICK_FONT)
-        parts.append(_text(x, axis_y + 13, text, theme.muted, anchor=anchor, size=_TICK_FONT))
+    parts += _bottom_axis(domain, left, right, axis_y, fmt=fmt, theme=theme, width=width)
 
     if layout.breaks:
         base = _base(layout)
@@ -472,7 +626,7 @@ def _horizontal(
                 )
         parts.append(f'<g class="ct-wf-break">{"".join(mark)}</g>')
 
-    parts.append(_footnote(layout, theme, width, height))
+    parts.append(_footnote(layout.ci_label, theme, width, height))
     rect = {"left": label_col, "right": width - value_col, "top": 0.0, "bottom": rows_bottom}
     return _Drawing(height, "".join(parts), rect, centres)
 
@@ -520,7 +674,7 @@ def _vertical(
     if height is None:
         height = _VERTICAL_PLOT_HEIGHT + _VERTICAL_LABEL_BAND + footnote
     plot_height = height - _VERTICAL_LABEL_BAND - footnote
-    over_low, over_high = _clipped_sides(layout)
+    over_low, over_high = _clipped_sides(bars, layout.domain)
     top = _VALUE_HEADROOM + _INSET + (_CLIP_MARGIN if over_high else 0)
     bottom = plot_height - _INSET - (_CLIP_MARGIN if over_low else 0)
     if bottom - top < _MIN_PLOT_SPAN:
@@ -531,40 +685,15 @@ def _vertical(
     domain = layout.domain
     low, high = domain
     project = _projector(domain, bottom, top)
-    # Tick labels stay whole within a quarter of the width: keep every k-th tick until
-    # they fit, down to the two end ticks.
-    tick_room = width / 4 - _COLUMN_GAP
     needed = max(_text_width(_value_text(bar, fmt, level=level, room=0.0)) for bar in bars)
-
-    def whole(text: str) -> bool:
-        """Whether a tick label fits its gutter and leaves the columns room for values."""
-        size = _text_width(text, _TICK_FONT)
-        column = (width - size - _COLUMN_GAP - 2) / count
-        return size <= tick_room + _FIT_SLACK and needed <= column - 4 + _FIT_SLACK
-
-    ticks = _ticks(
+    ticks, gutter = _gutter_ticks(
         domain,
-        bottom - top,
-        fmt,
-        lambda _texts: _TICK_FONT + 4,
-        lambda value, _text: (project(value) - _TICK_FONT / 2, project(value) + _TICK_FONT / 2),
-        whole,
+        bottom,
+        top,
+        fmt=fmt,
+        width=width,
+        fits=lambda gutter: needed <= (width - gutter - 2) / count - 4 + _FIT_SLACK,
     )
-
-    def widest(kept: list[tuple[float, str]]) -> float:
-        return max((_text_width(text, _TICK_FONT) for _, text in kept), default=0.0)
-
-    every = 1
-    while widest(ticks[::every]) > tick_room + _FIT_SLACK:
-        every += 1
-        if every >= max(len(ticks), 2):
-            raise SpecError(
-                f"width ({width}) is too narrow for whole axis labels "
-                f"({widest(ticks[:: every - 1]):.0f} px) in a quarter of the width; "
-                'use orientation="horizontal"'
-            )
-    ticks = ticks[::every]
-    gutter = widest(ticks) + _COLUMN_GAP
     column = (width - gutter - 2) / count
     # Whole values must fit their columns; narrow containers take the horizontal layout.
     value_room = column - 4
@@ -583,44 +712,11 @@ def _vertical(
     if low <= 0 <= high:
         zero = project(0.0)
         parts.append(_line(gutter, zero, width - 2, zero, theme.axis))
-    parts.append(_line(gutter, project(high), gutter, project(low), theme.axis, 0.75))
-    for tick, text in ticks:
-        y = project(tick)
-        parts.append(_line(gutter - 3, y, gutter, y, theme.axis, 0.75))
-        parts.append(
-            _text(
-                gutter - 5,
-                y + 3,
-                text,
-                theme.muted,
-                anchor="end",
-                size=_TICK_FONT,
-            )
-        )
+    parts += _left_axis(ticks, domain, project, gutter, theme)
     for bar, centre, label in zip(bars, centres, labels, strict=True):
-        left = centre - bar_width / 2
-        a, b = sorted((bar.start, bar.end))
-        y_top, y_bottom = project(_clamp(b, domain)), project(_clamp(a, domain))
-        parts.append(_bar_rect(bar, theme, left, y_top, bar_width, max(y_bottom - y_top, 1.0)))
-        color = theme.color(bar.role)
-        if b > high:
-            parts.append(
-                _fade_cap(
-                    left,
-                    project(high) - _CLIP_MARGIN,
-                    _CLIP_MARGIN,
-                    bar_width,
-                    color,
-                    flip=True,
-                    vertical=True,
-                )
-            )
-        if a < low:
-            parts.append(
-                _fade_cap(
-                    left, project(low), _CLIP_MARGIN, bar_width, color, flip=False, vertical=True
-                )
-            )
+        left, color = centre - bar_width / 2, theme.color(bar.role)
+        opacity = _FILL_OPACITY[bar.kind]
+        parts.append(_column_bar(bar, domain, project, left, bar_width, color, opacity))
         if bar.interval is not None:
             parts.append(
                 _whisker(bar.interval, domain, project, centre, bar_width, theme, vertical=True)
@@ -652,11 +748,8 @@ def _vertical(
         at = bars[index].end
         if low <= at <= high:
             y = project(at)
-            parts.append(
-                _connector(
-                    centres[index] + bar_width / 2, y, centres[index + 1] - bar_width / 2, y, theme
-                )
-            )
+            start, end = centres[index] + bar_width / 2, centres[index + 1] - bar_width / 2
+            parts.append(_connector(start, y, end, y, theme.axis))
 
     if layout.breaks:
         base = _base(layout)
@@ -677,13 +770,15 @@ def _vertical(
                 )
         parts.append(f'<g class="ct-wf-break">{"".join(mark)}</g>')
 
-    parts.append(_footnote(layout, theme, width, height))
+    parts.append(_footnote(layout.ci_label, theme, width, height))
     rect = {"left": gutter, "right": width - 2.0, "top": 0.0, "bottom": plot_height}
     return _Drawing(height, "".join(parts), rect, centres)
 
 
 def _tooltip_points(
-    layout: WaterfallLayout,
+    bars: Sequence[Bar],
+    domain: tuple[float, float],
+    rows: Sequence[int],
     centres: Sequence[float],
     fmt: Format,
     extras: tuple[tuple[str, tuple[str, ...]], ...],
@@ -692,6 +787,7 @@ def _tooltip_points(
 ) -> list[dict[str, Any]]:
     """One inspection record per bar, in drawing order.
 
+    `rows` holds each bar's position in `centres`, the drawn rows or columns.
     Change bars list their share of the total change (unless that total formats to
     zero), the running total they reach, a fold's members and the caller's extras for
     their `Step`; subtotal, total and level bars show their value and interval only.
@@ -699,13 +795,12 @@ def _tooltip_points(
     on a vertical chart, ``"right"``/``"left"`` on a horizontal one.
     """
     past_high, past_low = ("above", "below") if vertical else ("right", "left")
-    bars = layout.bars
     level = any(bar.kind == "level_start" for bar in bars)
-    low, high = layout.domain
+    low, high = domain
     total = math.fsum(bar.value for bar in bars if bar.kind in _CHANGE_KINDS)
     show_share = not _formats_as_zero(fmt, total)
     points = []
-    for index, (bar, centre) in enumerate(zip(bars, centres, strict=True)):
+    for row, bar in zip(rows, bars, strict=True):
         plain = _shows_level(bar, level=level)
         change = bar.kind in _CHANGE_KINDS
         # A change bar's whisker is drawn from where it starts; report it as a change.
@@ -730,8 +825,8 @@ def _tooltip_points(
         a, b = sorted((bar.start, bar.end))
         points.append(
             {
-                "x": index,
-                "px": centre,
+                "x": row,
+                "px": centres[row],
                 "py": None,
                 "x_text": bar.label,
                 "value_text": _value_text(bar, fmt, level=level, room=math.inf),
@@ -742,6 +837,17 @@ def _tooltip_points(
             }
         )
     return points
+
+
+def _step_count(bars: Iterable[Bar]) -> int:
+    """Count the caller's `Step` entries: each is a step bar or a member of the fold."""
+    return sum(len(bar.members) if bar.kind == "fold" else bar.kind == "step" for bar in bars)
+
+
+def _check_width(width: object) -> None:
+    """Refuse a width that is not a positive int."""
+    if isinstance(width, bool) or not isinstance(width, int) or width < 1:
+        raise SpecError("width must be a positive int")
 
 
 def render_waterfall(
@@ -789,13 +895,8 @@ def render_waterfall(
         the plot, or `tooltip_values` come without `tooltip` or do not align with the
         steps.
     """
-    if isinstance(width, bool) or not isinstance(width, int) or width < 1:
-        raise SpecError("width must be a positive int")
-    # Every caller `Step` is a step bar or a member of the fold.
-    steps = sum(
-        len(bar.members) if bar.kind == "fold" else int(bar.kind == "step") for bar in layout.bars
-    )
-    extras = _tooltip_extras(tooltip, tooltip_values, size=steps)
+    _check_width(width)
+    extras = _tooltip_extras(tooltip, tooltip_values, size=_step_count(layout.bars))
     draw = _horizontal if orientation == "horizontal" else _vertical
     drawing = draw(layout, fmt, theme, width, height)
     if tooltip is None:
@@ -811,7 +912,9 @@ def render_waterfall(
                 "label": "",
                 "color": theme.text,
                 "points": _tooltip_points(
-                    layout,
+                    layout.bars,
+                    layout.domain,
+                    range(len(layout.bars)),
                     drawing.centres,
                     fmt if tooltip.fmt is None else tooltip.fmt,
                     extras,

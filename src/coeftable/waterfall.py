@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from numbers import Real
 from statistics import fmean
-from typing import Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from coeftable.dotplots import inverse_empirical_quantile, plain_list
 from coeftable.errors import SpecError
@@ -24,6 +25,15 @@ _ORDERS = ("given", "magnitude")
 # Bars drawn up from the axis base rather than from the previous bar's end.
 _BASED: frozenset[BarKind] = frozenset({"subtotal", "total", "level_start", "level_end"})
 _DEFAULT_FORMAT = Number()
+
+
+@contextmanager
+def _naming(subject: str) -> Iterator[None]:
+    """Put `subject` in front of the message of any `SpecError` raised inside."""
+    try:
+        yield
+    except SpecError as error:
+        raise SpecError(f"{subject}: {error}") from error
 
 
 def _finite(value: object, *, name: str) -> float:
@@ -215,6 +225,46 @@ class WaterfallLayout:
     ci_label: str | None
 
 
+class GroupRow(NamedTuple):
+    """The bars that share one row or column of a grouped waterfall.
+
+    Attributes
+    ----------
+    kind
+        What the bars show.
+    label
+        Row or column label.
+    bars
+        One bar per group, or None where a group has no such bar. A bar's `source_index`
+        is its step's position among the group's own `Step` entries as given.
+    """
+
+    kind: BarKind
+    label: str
+    bars: tuple[Bar | None, ...]
+
+
+class GroupedLayout(NamedTuple):
+    """Several waterfalls positioned on one axis.
+
+    Attributes
+    ----------
+    names
+        The caller's group values, in order.
+    rows
+        Rows in drawing order.
+    domain
+        Axis ``(low, high)`` that every group shares.
+    ci_label
+        Name of the drawn interval for the footnote, or None when no whisker draws.
+    """
+
+    names: tuple[Any, ...]
+    rows: tuple[GroupRow, ...]
+    domain: tuple[float, float]
+    ci_label: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class _Part:
     """A step-like bar before positioning: its draw vector and own interval."""
@@ -345,11 +395,19 @@ def _parts(
     return sequence
 
 
-def _fold(parts: list[_Part], keep: int, quantiles: _Quantiles) -> list[_Part]:
-    """Keep the `keep` largest steps in order and fold the rest into one bar after them."""
+def _fold(
+    parts: list[_Part], keep: int, quantiles: _Quantiles, kept: Collection[str] | None
+) -> list[_Part]:
+    """Keep the `keep` largest steps in order and fold the rest into one bar after them.
+
+    `kept` names the steps to keep instead of the largest.
+    """
     if len(parts) - keep < 2:
         return parts
-    largest = set(sorted(range(len(parts)), key=lambda i: -abs(parts[i].value))[:keep])
+    if kept is None:
+        largest = set(sorted(range(len(parts)), key=lambda i: -abs(parts[i].value))[:keep])
+    else:
+        largest = {index for index, part in enumerate(parts) if part.label in kept}
     folded = [part for index, part in enumerate(parts) if index not in largest]
     draws = _sum(part.draws for part in folded)
     values = [part.value for part in folded]
@@ -493,6 +551,7 @@ def layout_waterfall(
     ci_label: str | None = None,
     direction: Direction = "higher_is_better",
     domain: tuple[float, float] | None = None,
+    _kept: Collection[str] | None = None,
 ) -> WaterfallLayout:
     """Position waterfall bars on a change axis, or a level axis when `start` is given.
 
@@ -532,6 +591,8 @@ def layout_waterfall(
     domain
         Axis ``(low, high)`` overriding the automatic one; on the change axis it must
         contain 0.
+    _kept
+        Private: labels of the steps that `max_steps` keeps, instead of the largest.
 
     Returns
     -------
@@ -573,7 +634,7 @@ def layout_waterfall(
         if order == "magnitude":
             parts.sort(key=lambda part: -abs(part.value))
         if max_steps is not None:
-            parts = _fold(parts, max_steps, quantiles)
+            parts = _fold(parts, max_steps, quantiles, _kept)
         sequence[:] = parts
 
     final_draws = None
@@ -624,3 +685,206 @@ def layout_waterfall(
     else:
         label = f"{ci:.0%} interval" if count is not None else "interval"
     return WaterfallLayout(tuple(bars), axis, bool(base), label)
+
+
+class _Group(NamedTuple):
+    """One group's entries: steps by label in the order given, subtotals by the step before."""
+
+    steps: dict[str, Step]
+    subtotals: dict[str | None, list[str]]
+
+
+def _read_group(entries: object) -> _Group:
+    """Index one group's entries by step label, refusing a repeated one."""
+    if isinstance(entries, (str, bytes)) or not isinstance(entries, Iterable):
+        raise SpecError("the entries must be a sequence of Step or Subtotal")
+    group = _Group({}, {})
+    previous: str | None = None
+    for index, entry in enumerate(entries):
+        if isinstance(entry, Subtotal):
+            group.subtotals.setdefault(previous, []).append(entry.label)
+        elif not isinstance(entry, Step):
+            raise SpecError(f"entry {index} must be a Step or Subtotal")
+        elif entry.label in group.steps:
+            raise SpecError(f"step {entry.label!r} more than once; groups match steps by label")
+        else:
+            group.steps[entry.label] = entry
+            previous = entry.label
+    return group
+
+
+def _match_groups(groups: Mapping[Any, _Group], *, name: str) -> None:
+    """Refuse groups whose steps or subtotals differ from the first group's."""
+    first = next(iter(groups))
+    steps, subtotals = groups[first]
+    sampled: Any = None
+    whiskered: Any = None
+    for group, (own_steps, own_subtotals) in groups.items():
+        if not own_steps:
+            raise SpecError(f"{name}: group {group!r} has no steps")
+        for short, held, expected in ((group, own_steps, steps), (first, steps, own_steps)):
+            missing = next((label for label in expected if label not in held), None)
+            if missing is not None:
+                raise SpecError(
+                    f"{name}: group {short!r} has no step {missing!r}; add it with a change of 0"
+                )
+        for step in (None, *steps):
+            own, shared = own_subtotals.get(step, []), subtotals.get(step, [])
+            if own != shared:
+                where = "before the first step" if step is None else f"after step {step!r}"
+                raise SpecError(
+                    f"{name}: group {group!r} has subtotals {own} {where}, but group {first!r} "
+                    f"has {shared}; every group needs the same subtotals in the same places"
+                )
+        if any(step.samples is not None for step in own_steps.values()):
+            sampled = (group,)
+        if any(step.interval is not None for step in own_steps.values()):
+            whiskered = (group,)
+    if sampled and whiskered and sampled != whiskered:
+        raise SpecError(
+            f"{name}: group {sampled[0]!r} has samples and group {whiskered[0]!r} has intervals; "
+            "they cannot be mixed in one chart"
+        )
+
+
+def _largest_change(label: str, groups: Iterable[_Group]) -> float:
+    """Return a step's largest absolute change in any group."""
+    steps = (group.steps[label] for group in groups)
+    return max(
+        abs(fmean(step.samples) if step.samples is not None else cast(float, step.value))
+        for step in steps
+    )
+
+
+def layout_waterfalls(
+    groups: Mapping[Any, Sequence[Step | Subtotal]],
+    *,
+    name: str,
+    fmt: Format,
+    observed_total: Mapping[Any, float | Sequence[float]] | None,
+    residual_label: str,
+    total_label: str,
+    order: Literal["given", "magnitude"],
+    max_steps: int | None,
+    ci: float,
+    ci_label: str | None,
+    domain: tuple[float, float] | None,
+) -> GroupedLayout:
+    """Position several waterfalls on one change axis, their bars paired into rows.
+
+    Steps are matched by label and take the first group's order. Each group is laid out by
+    `layout_waterfall`, so without ranking or folding its bars are those of its own chart.
+
+    Parameters
+    ----------
+    groups
+        Entries by group: at least two groups with the same steps, and the same subtotals
+        after the same steps.
+    name
+        The surface to name in errors.
+    observed_total
+        Measured total change by group; a group left out has none.
+    order
+        ``"magnitude"`` sorts steps by their largest absolute change in any group.
+    max_steps
+        Keep this many steps, ranked the same way, and fold the rest in every group.
+    fmt, residual_label, total_label, ci, ci_label, domain
+        As for `layout_waterfall`.
+
+    Returns
+    -------
+    GroupedLayout
+        The rows, the shared axis domain and the interval name.
+
+    Raises
+    ------
+    SpecError
+        On invalid entries or options, or groups that do not match.
+    """
+    if not isinstance(groups, Mapping):
+        raise SpecError(
+            f"{name}: data must be a dataframe, or a mapping of group name to its Step and "
+            "Subtotal entries"
+        )
+    if len(groups) < 2:
+        raise SpecError(f"{name}: at least two groups are needed, got {list(groups)}")
+    read: dict[Any, _Group] = {}
+    for group, entries in groups.items():
+        with _naming(f"{name}: group {group!r}"):
+            read[group] = _read_group(entries)
+    _match_groups(read, name=name)
+    if observed_total is None:
+        observed_total = {}
+    elif not isinstance(observed_total, Mapping):
+        raise SpecError(f"{name}: observed_total must be a mapping of group name to total change")
+    unknown = next((group for group in observed_total if group not in read), None)
+    if unknown is not None:
+        raise SpecError(
+            f"{name}: observed_total names {unknown!r}, which is not a group; the groups are "
+            f"{list(read)}"
+        )
+
+    labels, subtotals = next(iter(read.values()))
+    ranked = list(labels)
+    with _naming(name):
+        _validate_options(
+            has_subtotal=bool(subtotals),
+            order=order,
+            max_steps=max_steps,
+            ci=ci,
+            direction="higher_is_better",
+            start=None,
+        )
+        axis = None if domain is None else _explicit_domain(domain, level=False)
+    if order == "magnitude" or max_steps is not None:
+        ranked.sort(key=lambda label: -_largest_change(label, read.values()))
+    shown = ranked if order == "magnitude" else list(labels)
+    kept = None if max_steps is None else frozenset(ranked[:max_steps])
+
+    opening = [Subtotal(label) for label in subtotals.get(None, ())]
+    layouts: list[WaterfallLayout] = []
+    for group, (steps, _) in read.items():
+        sequence: list[Step | Subtotal] = [*opening]
+        for label in shown:
+            sequence.append(steps[label])
+            sequence.extend(Subtotal(subtotal) for subtotal in subtotals.get(label, ()))
+        with _naming(f"{name}: group {group!r}"):
+            layout = layout_waterfall(
+                sequence,
+                fmt=fmt,
+                observed_total=observed_total.get(group),
+                residual_label=residual_label,
+                total_label=total_label,
+                max_steps=max_steps,
+                ci=ci,
+                ci_label=ci_label,
+                _kept=kept,
+            )
+        layouts.append(layout)
+    if axis is None:
+        axis = _auto_domain([bar for layout in layouts for bar in layout.bars], level=False)
+    whiskers = next((one.ci_label for one in layouts if one.ci_label is not None), None)
+    return GroupedLayout(tuple(read), _group_rows(layouts, read.values(), shown), axis, whiskers)
+
+
+def _group_rows(
+    layouts: Sequence[WaterfallLayout], groups: Iterable[_Group], shown: Sequence[str]
+) -> tuple[GroupRow, ...]:
+    """Pair the groups' bars into rows, with a residual row when any group has one."""
+    shared: list[list[Bar]] = []
+    residuals: list[Bar | None] = []
+    for layout, group in zip(layouts, groups, strict=True):
+        own = {label: index for index, label in enumerate(group.steps)}
+        *bars, total = (
+            bar
+            if bar.source_index is None
+            else replace(bar, source_index=own[shown[bar.source_index]])
+            for bar in layout.bars
+        )
+        residuals.append(bars.pop() if bars[-1].kind == "residual" else None)
+        shared.append([*bars, total])
+    rows = [GroupRow(bars[0].kind, bars[0].label, bars) for bars in zip(*shared, strict=True)]
+    residual = next((bar for bar in residuals if bar is not None), None)
+    if residual is not None:
+        rows.insert(-1, GroupRow("residual", residual.label, tuple(residuals)))
+    return tuple(rows)

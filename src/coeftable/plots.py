@@ -16,9 +16,12 @@ and shaded intervals via the ``annotations=`` parameters.
 `waterfall` renders a waterfall from `Step` (and `Subtotal`, `Level`)
 entries. Unlike the other emitters it has no table column: a waterfall
 spans many rows, so it ships as this emitter and the
-`coeftable.cards.Waterfall` region only.
+`coeftable.cards.Waterfall` region only. `waterfall_multi` draws several of
+them on one axis, coloured by group, and `coeftable.cards.GroupedWaterfall`
+is its region.
 """
 
+from coeftable._waterfall_multi_svg import waterfall_multi
 from coeftable._waterfall_svg import waterfall
 from coeftable.annotations import ResolvedBand, ResolvedRule
 from coeftable.svg import (
@@ -52,4 +55,5 @@ __all__ = [
     "sparkline_bar",
     "sparkline_multi",
     "waterfall",
+    "waterfall_multi",
 ]

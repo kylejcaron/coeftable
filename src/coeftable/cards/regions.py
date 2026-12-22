@@ -8,11 +8,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from itertools import chain
-from typing import Literal, Protocol, cast, runtime_checkable
+from types import MappingProxyType
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 from narwhals.typing import IntoDataFrame
 
-from coeftable._long_frame import step_inputs
+from coeftable._long_frame import grouped_step_inputs, step_inputs
 from coeftable._points import (
     PlacedX,
     as_float,
@@ -26,6 +27,7 @@ from coeftable._points import (
     refuse_date_marks,
     refuse_tooltip_fields,
 )
+from coeftable._waterfall_multi_svg import _grouped_layout, group_colors, render_waterfalls
 from coeftable._waterfall_svg import _emitter_layout, render_waterfall
 from coeftable.annotations import (
     Axis,
@@ -69,7 +71,14 @@ from coeftable.svg import (
 )
 from coeftable.theme import Direction, Role, Theme, _dotplot_color_domain, role_for
 from coeftable.tooltips import Tooltip, TooltipValues, _require_positional, _resolved_tooltip
-from coeftable.waterfall import Level, Step, Subtotal, WaterfallLayout
+from coeftable.waterfall import (
+    GroupedLayout,
+    Level,
+    Step,
+    Subtotal,
+    WaterfallLayout,
+    _naming,
+)
 
 _DEFAULT_FORMAT = Number()
 
@@ -1029,6 +1038,125 @@ class Waterfall(Region):
             tooltip_values=self.tooltip_values,
         )
         return (InlineSvg(svg, width=width, height=_svg_height(svg, name="Waterfall")),)
+
+
+@dataclass(frozen=True, slots=True)
+class GroupedWaterfall(Region):
+    """Several waterfalls on one axis, coloured by group, drawn at the card's width.
+
+    Takes the keywords of `coeftable.plots.waterfall_multi` except ``theme`` and
+    ``width``, which the card supplies, and renders exactly what it renders::
+
+        GroupedWaterfall(df, label="driver", value="change", series="period")
+
+    ``data`` may instead map each group's name to its `Step` and `Subtotal` entries.
+    Invalid input raises here, before the card is built.
+
+    A dataframe is read once, here: the region stores each group's entries and its
+    tooltip fields' values, and resets the column keywords to None. A copy made with
+    `dataclasses.replace` keeps them; to give it another dataframe, name its columns, and
+    the tooltip with its fields, again.
+    """
+
+    data: Mapping[Any, Sequence[Step | Subtotal]] | IntoDataFrame
+    label: str | None = None
+    value: str | None = None
+    series: str | None = None
+    interval: tuple[str, str] | None = None
+    samples: str | None = None
+    draw: str | tuple[str, ...] | None = None
+    subtotals: Mapping[str, str] | None = None
+    series_colors: Mapping[Any, str] | None = None
+    observed_total: Mapping[Any, float] | None = None
+    residual_label: str = "Unexplained"
+    total_label: str = "Total change"
+    orientation: Literal["horizontal", "vertical"] = "horizontal"
+    order: Literal["given", "magnitude"] = "given"
+    max_steps: int | None = None
+    ci: float = 0.90
+    ci_label: str | None = None
+    fmt: Format = _DEFAULT_FORMAT
+    domain: tuple[float, float] | None = None
+    height: int | None = None
+    tooltip: Tooltip | None = None
+    # The stored data with its fields' values. A copy passes both on, and uses the values
+    # only while it still has that data.
+    _read: tuple[object, Sequence[Sequence[TooltipValues]]] = field(default=(None, ()), repr=False)
+    _layout: GroupedLayout = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Snapshot the entries and lay them out, so invalid input fails here."""
+        inputs = grouped_step_inputs(
+            self.data,
+            name="GroupedWaterfall",
+            series=self.series,
+            label=self.label,
+            value=self.value,
+            interval=self.interval,
+            samples=self.samples,
+            draw=self.draw,
+            subtotals=self.subtotals,
+            tooltip=self.tooltip,
+        )
+        read_from, extras = self._read
+        if self.data is not read_from:
+            extras = inputs.tooltip_values
+        groups = inputs.groups
+        if isinstance(groups, Mapping):
+            groups = MappingProxyType(
+                {
+                    group: cast(
+                        "tuple[Step | Subtotal, ...]",
+                        _canonical(entries, name=f"GroupedWaterfall: group {group!r}"),
+                    )
+                    for group, entries in groups.items()
+                }
+            )
+        layout = _grouped_layout(
+            groups,
+            name="GroupedWaterfall",
+            series_colors=self.series_colors,
+            observed_total=self.observed_total,
+            residual_label=self.residual_label,
+            total_label=self.total_label,
+            orientation=self.orientation,
+            order=self.order,
+            max_steps=self.max_steps,
+            ci=self.ci,
+            ci_label=self.ci_label,
+            fmt=self.fmt,
+            domain=self.domain,
+            height=self.height,
+        )
+        _set(self, "data", groups)
+        _set(self, "tooltip", inputs.tooltip)
+        _set(self, "_read", (groups, tuple(extras)))
+        _set(self, "_layout", layout)
+        for name in ("label", "value", "series", "interval", "samples", "draw", "subtotals"):
+            _set(self, name, None)
+        for name in ("series_colors", "observed_total"):
+            value = getattr(self, name)
+            if value is not None:
+                _set(self, name, MappingProxyType(dict(value)))
+        if self.domain is not None:
+            _set(self, "domain", tuple(self.domain))
+
+    def resolve(self, *, width: int, theme: Theme, chrome: CardChrome) -> tuple[InlineSvg, ...]:
+        """Render the waterfalls at the card's width."""
+        del chrome
+        with _naming("GroupedWaterfall"):
+            svg = render_waterfalls(
+                self._layout,
+                colors=group_colors(self._layout.names, self.series_colors, theme),
+                orientation=self.orientation,
+                fmt=self.fmt,
+                theme=theme,
+                width=width,
+                height=self.height,
+                tooltip=self.tooltip,
+                tooltip_values=self._read[1],
+            )
+        return (InlineSvg(svg, width=width, height=_svg_height(svg, name="GroupedWaterfall")),)
 
 
 def _validate_plot_tooltip(
