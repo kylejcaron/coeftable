@@ -13,6 +13,7 @@ from coeftable.cards.chrome import DEFAULT_CHROME, CardChrome, line_height
 from coeftable.errors import SpecError
 from coeftable.graph._layered import layered_positions
 from coeftable.graph._routes import (
+    C_LOOP_REACH,
     Route,
     route_across,
     route_back_arc,
@@ -1096,6 +1097,7 @@ def _flow_route(
     src_lane: int,
     dst_lane: int,
     offset: float,
+    loop_control: float | None,
     stage_extents: Mapping[int, tuple[float, float]],
     skip_base: float,
     back_base: float,
@@ -1183,6 +1185,7 @@ def _flow_route(
         offset=offset,
         side=side,
         bound=left_edge if side == "left" else right_edge,
+        control=loop_control,
     )
 
 
@@ -1577,6 +1580,50 @@ def _flow_offsets(
     return offsets
 
 
+def _loop_controls(
+    wires: tuple[Wire, ...],
+    *,
+    slot_by_id: Mapping[str, StageSlot],
+    offsets: Mapping[str, float],
+    collapsible: tuple[str, ...],
+    chrome: CardChrome,
+    styles: Mapping[EdgeKind, EdgeStyle],
+) -> dict[str, float]:
+    """Return each same-stage loop's cubic control offset.
+
+    A loop's line bulges out to only `C_LOOP_REACH` of its control offset, so
+    controls placed at the packed offset would draw neighbouring tracks closer
+    than `_flow_offsets` spaced them, and wide strokes would touch. The offset
+    is used as is while neighbouring strokes keep at least half a `chip_gap`
+    between them and the first stays outside the stage edge and any fold nub.
+    Past that the control moves out just far enough. The reach never passes
+    the packed offset, which reserves more room per track, so labels, canvas
+    and the default stage gap stay as they were.
+
+    Loops that share a card still meet at that card's port.
+    """
+    clearance = chrome.chip_gap / 2
+    collapsible_stages = {slot_by_id[card_id].stage for card_id in collapsible}
+    controls: dict[str, float] = {}
+    outer_edges: dict[str, float] = {}
+    for wire in wires:
+        group = _flow_track_group(wire, slot_by_id=slot_by_id)
+        if group is None or group[1] != "width":
+            continue
+        key, _axis = group
+        stroke_half = styles[cast(EdgeKind, wire.kind)].width / 2
+        if key in outer_edges:
+            inner_edge = outer_edges[key] + clearance
+        else:
+            stage = slot_by_id[wire.src].stage
+            has_nub = key == f"loop-right-{stage}" and stage in collapsible_stages
+            inner_edge = _NUB_RESERVE if has_nub else 0.0
+        control = max(offsets[wire.id], (inner_edge + stroke_half) / C_LOOP_REACH)
+        controls[wire.id] = control
+        outer_edges[key] = control * C_LOOP_REACH + stroke_half
+    return controls
+
+
 def _stage_gap_requirements(
     wires: tuple[Wire, ...],
     *,
@@ -1607,12 +1654,24 @@ def _stage_gap_requirements(
     to fit it. Positive-inset compact layouts omit centered and loop-pill
     footprints because their final painted rectangles are checked exactly
     after routing. A labeled loop's stroke reach remains here: its cubic's
-    exact maximum horizontal excursion is three quarters of the packed
-    control offset. Unlabeled exterior loop pools and wireless nubs retain
+    exact maximum horizontal excursion is `C_LOOP_REACH` of its control
+    offset (`_loop_controls`). Unlabeled exterior loop pools and wireless nubs retain
     their full conservative clearance.
     """
     pill_halo = chrome.border_width / 2
     collapsible_stages = {slot_by_id[card_id].stage for card_id in collapsible}
+    loop_controls = (
+        {}
+        if include_labeled_loop_pills
+        else _loop_controls(
+            wires,
+            slot_by_id=slot_by_id,
+            offsets=offsets,
+            collapsible=collapsible,
+            chrome=chrome,
+            styles=styles,
+        )
+    )
     loop_reach: dict[str, float] = {}
     for wire in wires:
         group = _flow_track_group(wire, slot_by_id=slot_by_id)
@@ -1621,7 +1680,7 @@ def _stage_gap_requirements(
         key, _axis = group
         if wire.label is not None and not include_labeled_loop_pills:
             stroke_half = styles[cast(EdgeKind, wire.kind)].width / 2
-            reach = offsets[wire.id] * 0.75 + stroke_half
+            reach = loop_controls[wire.id] * C_LOOP_REACH + stroke_half
         else:
             nominal = _flow_track_extent(wire, axis="width", chrome=chrome, styles=styles)
             extent = _painted_extent(wire, nominal, styles=styles, pill_halo=pill_halo)
@@ -1775,6 +1834,7 @@ def _flow_geometry(
     boxes_by_id: dict[str, Box],
     slot_by_id: dict[str, StageSlot],
     offsets: Mapping[str, float],
+    loop_controls: Mapping[str, float],
     chrome: CardChrome,
     header_height: float = 0.0,
     lane_gap: int = 0,
@@ -1801,6 +1861,7 @@ def _flow_geometry(
             src_lane=src_slot.lane,
             dst_lane=dst_slot.lane,
             offset=offsets.get(wire.id, 0.0),
+            loop_control=loop_controls.get(wire.id),
             stage_extents=stage_extents,
             skip_base=skip_base,
             back_base=back_base,
@@ -2090,12 +2151,21 @@ def _graph_measure_staged(
         styles=styles,
         lane_gap=lane_gap,
     )
+    loop_controls = _loop_controls(
+        wires,
+        slot_by_id=slot_by_id,
+        offsets=offsets,
+        collapsible=collapsible,
+        chrome=chrome,
+        styles=styles,
+    )
     boxes_by_id = dict(boxes)
     routes, pills = _flow_geometry(
         wires,
         boxes_by_id,
         slot_by_id,
         offsets,
+        loop_controls,
         chrome,
         header_height=header_height,
         lane_gap=lane_gap,
@@ -2121,6 +2191,7 @@ def _graph_measure_staged(
             boxes_by_id,
             slot_by_id,
             offsets,
+            loop_controls,
             chrome,
             header_height=header_height,
             lane_gap=lane_gap,

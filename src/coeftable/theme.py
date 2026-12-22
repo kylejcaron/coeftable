@@ -30,9 +30,13 @@ class Theme:
     header_bg, header_fg, column_label_bg
         Title, subtitle and column-label chrome.
     band
-        Fill for alternating row-key blocks.
+        Fill for alternating row-key blocks. It does not follow ``surface``,
+        so set both when you change the background.
     surface
         Table background; also the colour of the estimate tick inside a bar.
+        No other colour adapts to it: a dark ``surface`` also needs a dark
+        ``band``, light ``text``, ``muted`` and ``axis``, and role colours
+        that show up against it.
     rule, axis, muted, text
         Divider, axis, secondary-text and body-text colours.
     value_size, ci_size, table_font_size

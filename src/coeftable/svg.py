@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -363,9 +364,10 @@ def _annotation_fragments(
     return fragments
 
 
-def _svg(width: int, height: int, body: str) -> str:
+def _svg(width: int, height: int, body: str, *, top: int = 0) -> str:
+    """Wrap `body` in an <svg> whose canvas starts at y = `top`."""
     return (
-        f'<svg width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        f'<svg width="{width}" height="{height}" viewBox="0 {top} {width} {height}" '
         f'xmlns="http://www.w3.org/2000/svg" style="display:block;margin:0 auto">'
         f"{body}</svg>"
     )
@@ -412,11 +414,13 @@ def _inspection_svg(
     theme: Theme,
     tooltip: Tooltip,
     axis: Literal["x", "y"] | None = None,
+    top: int = 0,
 ) -> str:
     """Attach escaped payload v1 without altering existing drawing geometry.
 
     `axis` names the coordinate selection follows; it is emitted only when set, so
-    payloads that select along x by default stay unchanged.
+    payloads that select along x by default stay unchanged. `top` is where the canvas
+    starts, as in `_svg`; `rect` and the traces keep the plot's own coordinates.
     """
     if rect["right"] <= rect["left"] or rect["bottom"] <= rect["top"]:
         raise SpecError("Enabled plot tooltip requires positive usable dimensions.")
@@ -433,7 +437,9 @@ def _inspection_svg(
     attribute = html.escape(
         json.dumps(payload, allow_nan=False, separators=(",", ":")), quote=True
     )
-    return _svg(width, height, body).replace("<svg ", f'<svg data-ct-tooltip="{attribute}" ', 1)
+    return _svg(width, height, body, top=top).replace(
+        "<svg ", f'<svg data-ct-tooltip="{attribute}" ', 1
+    )
 
 
 def _sparkline_tooltip_trace(
@@ -1590,8 +1596,8 @@ class Trace(NamedTuple):
         Draw this trace's uncertainty ribbon. `False` still draws the
         line; it only withholds the ribbon polygon.
     label
-        Series identity for the caller's legend and the inspection heading
-        when tooltips are enabled. Static drawing does not display it.
+        Name of the line in the legend that `sparkline_multi` draws with
+        `show_axis=True`, and in tooltips. An empty name is left out of the legend.
     """
 
     x: Sequence[float | date | None]
@@ -1673,6 +1679,80 @@ def _aligned_trace(trace: Trace, *, prefix: str, name: str) -> Trace:
     return trace
 
 
+def _line_names(lines: Sequence[tuple[Trace, bool]], surface: str) -> list[tuple[str, str]]:
+    """Return the name and colour of each named line, when two or more are drawn.
+
+    `lines` pairs each trace with whether it has a point to draw.
+    """
+    if sum(drawn for _, drawn in lines) < 2:
+        return []
+    for index, (trace, _) in enumerate(lines):
+        if trace.label is not None and not isinstance(trace.label, str):
+            raise SpecError(
+                f"{surface}: traces[{index}].label must be a str, got {type(trace.label).__name__}"
+            )
+    return [(trace.label, trace.color) for trace, drawn in lines if drawn and trace.label]
+
+
+def _refuse_axis_fmt(axis_fmt: object, *, show_axis: bool, name: str) -> None:
+    """Refuse an x-axis format that has no axis to label, or cannot be called."""
+    if axis_fmt is None:
+        return
+    if not show_axis:
+        raise SpecError(f"{name}: axis_fmt can be used only with show_axis=True")
+    if not callable(axis_fmt):
+        raise SpecError(f"{name}: axis_fmt must be callable")
+
+
+def _add_axis_and_legend(
+    plot: str,
+    names: Sequence[tuple[str, str]],
+    *,
+    clip: bool,
+    x_domain: tuple[float, float],
+    axis_fmt: Format | TimeFormat | None,
+    temporal: bool,
+    width: int,
+    height: int,
+    plot_width: int,
+    inset: int,
+    x_gutter: float,
+    theme: Theme,
+) -> tuple[str, int, int]:
+    """Put an x-axis under `plot`, and a legend of `names` above it.
+
+    Returns the drawing, the height of its canvas and where the canvas starts. The start
+    is above zero by the legend's height, so the plot and its tooltip data keep their
+    coordinates. `clip` cuts the plot off at its own edges, as its canvas did, because a
+    line that leaves its range is also drawn faintly beyond it.
+    """
+    if clip:
+        # Not a <clipPath>: browsers drop one whose id is first defined by a hidden plot.
+        # A style, because page CSS such as `svg{overflow:visible}` beats an attribute.
+        plot = (
+            f'<svg width="{width}" height="{height}" '
+            f'style="width:{width}px;height:{height}px;overflow:hidden">{plot}</svg>'
+        )
+    axis_parts, axis_height = _sparkline_axis_parts(
+        x_domain,
+        fmt=axis_fmt or (DateAxis() if temporal else Number()),
+        theme=theme,
+        temporal=temporal,
+        width=width,
+        plot_width=plot_width,
+        inset=inset,
+        x_gutter=x_gutter,
+    )
+    axis = f'<g transform="translate(0, {height:.2f})">{"".join(axis_parts)}</g>'
+    legend = ""
+    legend_parts, legend_height = _render_legend(
+        names, width=width, inset=inset, theme=theme, wrap=True
+    )
+    if legend_parts:
+        legend = f'<g transform="translate(0, {-legend_height:.2f})">{"".join(legend_parts)}</g>'
+    return legend + plot + axis, legend_height + height + axis_height, -legend_height
+
+
 def _draw_sparkline(
     traces: Sequence[Trace],
     *,
@@ -1685,6 +1765,8 @@ def _draw_sparkline(
     show_y_axis: bool,
     y_axis_fmt: Format | None,
     _y_axis_gutter: float | None,
+    show_axis: bool,
+    axis_fmt: Format | TimeFormat | None,
     width: int,
     height: int,
     inset: int,
@@ -1697,6 +1779,7 @@ def _draw_sparkline(
     tooltip_values: Sequence[Sequence[TooltipValues]],
 ) -> str:
     """Draw `sparkline_multi`, naming the surface `name` in errors about its input."""
+    _refuse_axis_fmt(axis_fmt, show_axis=show_axis, name=name)
     traces = tuple(traces)
     traces = tuple(
         _aligned_trace(trace, prefix=f"traces[{i}]." if len(traces) > 1 else "", name=name)
@@ -1759,8 +1842,10 @@ def _draw_sparkline(
     plot_width = width - endpoint_width if show_endpoint else width
     horizontal_span = plot_width - y_gutter - 2 * inset
     if show_y_axis and any_runs and horizontal_span < 1:
+        # A given gutter comes from a table column, whose user never named this function.
+        surface = name if _y_axis_gutter is None else "Sparkline"
         raise SpecError(
-            "Sparkline horizontal projection span must be at least 1 pixel: "
+            f"{surface} horizontal projection span must be at least 1 pixel: "
             f"width ({width}) - endpoint_width "
             f"({endpoint_width if show_endpoint else 0}) - y_axis_gutter "
             f"({y_gutter:.2f}) - 2*inset ({2 * inset}) = {horizontal_span:.2f}; "
@@ -1881,6 +1966,23 @@ def _draw_sparkline(
             + body
             + _annotation_fragments(annotations, area=area, layer="overlay", theme=theme)
         )
+    content = "".join(body)
+    canvas_height, canvas_top = height, 0
+    if show_axis and any_runs:
+        content, canvas_height, canvas_top = _add_axis_and_legend(
+            content,
+            _line_names([(trace, bool(line_runs)) for trace, _, line_runs in per_trace], name),
+            clip=bool(ghost_parts),
+            x_domain=x_domain,
+            axis_fmt=axis_fmt,
+            temporal=placed.temporal,
+            width=width,
+            height=height,
+            plot_width=plot_width,
+            inset=inset,
+            x_gutter=y_gutter,
+            theme=theme,
+        )
     if tooltip is not None:
         payload_traces = [
             _sparkline_tooltip_trace(
@@ -1899,8 +2001,8 @@ def _draw_sparkline(
         if any(trace["points"] for trace in payload_traces):
             return _inspection_svg(
                 width,
-                height,
-                "".join(body),
+                canvas_height,
+                content,
                 kind="sparkline",
                 rect={
                     "left": left_edge,
@@ -1911,8 +2013,9 @@ def _draw_sparkline(
                 traces=payload_traces,
                 theme=theme,
                 tooltip=tooltip,
+                top=canvas_top,
             )
-    return _svg(width, height, "".join(body))
+    return _svg(width, canvas_height, content, top=canvas_top)
 
 
 def _frame_traces(
@@ -1981,6 +2084,8 @@ def sparkline_multi(  # noqa: PLR0913
     show_y_axis: bool = False,
     y_axis_fmt: Format | None = None,
     _y_axis_gutter: float | None = None,
+    show_axis: bool = False,
+    axis_fmt: Format | TimeFormat | None = None,
     width: int = 220,
     height: int = 30,
     inset: int = 3,
@@ -2072,8 +2177,17 @@ def sparkline_multi(  # noqa: PLR0913
         Formats y-axis tick labels independently; defaults to `fmt`.
     _y_axis_gutter
         Private reserve override for aligned composite callers.
+    show_axis
+        Draw the x-axis under the plot, and above it a legend when two or
+        more lines are drawn. It needs no settings of its own: it
+        follows the plot's x range, `width`, `inset`, endpoint reserve and y-axis.
+        A plot with no point to draw has neither.
+    axis_fmt
+        Formats the x-axis tick labels, for use with `show_axis`. `None` (the default)
+        means `DateAxis()` when `x` holds dates and `Number()` otherwise.
     width, height, inset
-        Geometry in pixels.
+        Geometry in pixels. `height` is the height of the plot; with `show_axis` the
+        ``<svg>`` is taller, by the axis and the legend.
     show_endpoint
         Draw each trace's endpoint value label. Every label anchors at
         the same `x=right_edge`; with several traces this is
@@ -2084,10 +2198,11 @@ def sparkline_multi(  # noqa: PLR0913
         this off, when traces crowd near the same value.
     endpoint_width
         Fixed pixel reserve carved out of `width` for endpoint labels,
-        independent of any label's length. Give `sparkline_axis` the same
-        `width`, `inset`, `show_endpoint` and `endpoint_width`; when
-        `show_y_axis` is enabled, also give it this plot's `domain` as
-        `y_axis_domain` and the effective `y_axis_fmt`.
+        independent of any label's length. To share one
+        `sparkline_axis` between several plots, give it the same `width`, `inset`,
+        `show_endpoint` and `endpoint_width`; when `show_y_axis` is enabled, also
+        give it the plots' `domain` as `y_axis_domain` and the effective
+        `y_axis_fmt`.
     show_clip_indicators
         Draw the clip-cap marks. The line/ribbon clipping and the ghost
         trace happen regardless of this flag -- turning it off only
@@ -2112,8 +2227,9 @@ def sparkline_multi(  # noqa: PLR0913
         when `domain`, `ref` or a y-axis annotation holds a date; when a range of
         dates is out of order; when a trace's `x` and `y`, or the bounds of a
         drawn ribbon, differ in length; when not exactly one of `traces` and `data`
-        is given; or when a row of `data` has no `x` or series value, or repeats an
-        `x` of its series.
+        is given; when a row of `data` has no `x` or series value, or repeats an
+        `x` of its series; when `axis_fmt` is given without `show_axis`; or when the
+        y-axis labels leave no room for the plot.
     ColumnNotFoundError
         When a named column is not in `data`.
     """
@@ -2159,6 +2275,8 @@ def sparkline_multi(  # noqa: PLR0913
         show_y_axis=show_y_axis,
         y_axis_fmt=y_axis_fmt,
         _y_axis_gutter=_y_axis_gutter,
+        show_axis=show_axis,
+        axis_fmt=axis_fmt,
         width=width,
         height=height,
         inset=inset,
@@ -2187,6 +2305,8 @@ def sparkline_bar(
     show_y_axis: bool = False,
     y_axis_fmt: Format | None = None,
     _y_axis_gutter: float | None = None,
+    show_axis: bool = False,
+    axis_fmt: Format | TimeFormat | None = None,
     width: int = 220,
     height: int = 30,
     inset: int = 3,
@@ -2291,16 +2411,25 @@ def sparkline_bar(
         Formats y-axis tick labels independently; defaults to `fmt`.
     _y_axis_gutter
         Private reserve override for aligned composite callers.
+    show_axis
+        Draw the x-axis under the plot. It needs no settings of its own: it
+        follows the plot's x range, `width`, `inset`, endpoint reserve and y-axis.
+        A plot with no point to draw has no axis.
+    axis_fmt
+        Formats the x-axis tick labels, for use with `show_axis`. `None` (the default)
+        means `DateAxis()` when `x` holds dates and `Number()` otherwise.
     width, height, inset
-        Geometry in pixels.
+        Geometry in pixels. `height` is the height of the plot; with `show_axis` the
+        ``<svg>`` is taller, by the axis.
     show_endpoint
         Draw the endpoint value label.
     endpoint_width
         Fixed pixel reserve carved out of `width` for the endpoint label,
-        independent of the formatted label's length. Give `sparkline_axis`
-        the same `width`, `inset`, `show_endpoint` and `endpoint_width`; when
-        `show_y_axis` is enabled, also give it this plot's `domain` as
-        `y_axis_domain` and the effective `y_axis_fmt`.
+        independent of the formatted label's length. To share one
+        `sparkline_axis` between several plots, give it the same `width`, `inset`,
+        `show_endpoint` and `endpoint_width`; when `show_y_axis` is enabled, also
+        give it the plots' `domain` as `y_axis_domain` and the effective
+        `y_axis_fmt`.
     show_clip_indicators
         Draw the clip-cap marks described above. The line/ribbon clipping
         and the ghost trace happen regardless of this flag -- turning it
@@ -2325,8 +2454,9 @@ def sparkline_bar(
         numbers, or times with and without a time zone, are mixed; when `domain`,
         `ref` or a y-axis annotation holds a date; when a range of dates is out of
         order; when `x`, `y`, `lower` and `upper` differ in length; when columns are
-        named without `data`, or sequences given with it; or when a row of `data`
-        has no `x` or repeats one.
+        named without `data`, or sequences given with it; when a row of `data`
+        has no `x` or repeats one; when `axis_fmt` is given without `show_axis`; or
+        when the y-axis labels leave no room for the plot.
     ColumnNotFoundError
         When a named column is not in `data`.
     """
@@ -2364,6 +2494,8 @@ def sparkline_bar(
         show_y_axis=show_y_axis,
         y_axis_fmt=y_axis_fmt,
         _y_axis_gutter=_y_axis_gutter,
+        show_axis=show_axis,
+        axis_fmt=axis_fmt,
         width=width,
         height=height,
         inset=inset,
@@ -2378,171 +2510,115 @@ def sparkline_bar(
 
 
 _LEGEND_OFFSET = 20.0
-# Vertical space reserved above the axis spine for the swatch+label chip
-# row when `sparkline_axis` is given `legend=`. The existing axis content
-# (ticks, temporal two-tier rows) renders unchanged, wrapped in a
-# translate-down `<g>`, rather than every internal y-coordinate being
-# recomputed against a shifted baseline.
+# Height of a legend with one row of names.
+_LEGEND_ROW_STEP = 14.0
+# Height of each further row.
 _LEGEND_SWATCH = 8.0
 _LEGEND_SWATCH_GAP = 4.0
 _LEGEND_CHIP_GAP = 14.0
 _LEGEND_MAX_LABEL_WIDTH = 60.0
 
 
-def _render_legend(
-    entries: Sequence[tuple[str, str]], *, width: int, inset: int, theme: Theme
-) -> list[str]:
-    """Render one swatch+label chip per `(label, color)` entry, left to right.
+def _letter_count(text: str) -> int:
+    """Return the length of `text`, counting each wide character, such as 測 or 🚀, as two."""
+    return len(text) + sum(unicodedata.east_asian_width(char) in "WF" for char in text)
 
-    Each label is ellipsized to `_LEGEND_MAX_LABEL_WIDTH` so one long name
-    cannot dominate the row; a chip that still would not fit the remaining
-    width -- including every chip after it -- is dropped entirely rather
-    than overflowing the canvas.
+
+def _clip_name(text: str, max_width: float) -> str:
+    """Shorten a legend name as `_clip_label` does, allowing for wide characters."""
+    budget = max(int(max_width / (9.0 * _CHAR_WIDTH_RATIO)), 1)
+    if _letter_count(text) <= budget:
+        return text
+    if budget == 1:
+        return text[0]
+    # Without wide characters the first cut already fits.
+    text = text[: budget - 1]
+    while _letter_count(text) > budget - 1:
+        text = text[:-1]
+    return text + "\u2026"
+
+
+def _legend_chip_width(text: str) -> float:
+    """Return the estimated width of a swatch and its name."""
+    return _LEGEND_SWATCH + _LEGEND_SWATCH_GAP + _letter_count(text) * 9.0 * _CHAR_WIDTH_RATIO
+
+
+def _place_legend(texts: Sequence[str], *, inset: int, right: int) -> list[tuple[int, float]]:
+    """Return the row and x of each chip, starting a new row where one would pass `right`."""
+    places: list[tuple[int, float]] = []
+    row, x = 0, float(inset)
+    for text in texts:
+        chip_width = _legend_chip_width(text)
+        if x > inset and x + chip_width > right:
+            row, x = row + 1, float(inset)
+        places.append((row, x))
+        x += chip_width + _LEGEND_CHIP_GAP
+    return places
+
+
+def _render_legend(
+    entries: Sequence[tuple[str, str]], *, width: int, inset: int, theme: Theme, wrap: bool
+) -> tuple[list[str], int]:
+    """Draw a swatch and name per `(label, color)` entry; return the fragments and height.
+
+    Names are shown in full when they all fit on one row. When they do not, `wrap` moves
+    them to further rows and shortens only a name wider than a whole row. Without `wrap`
+    there is one row: every name is cut to `_LEGEND_MAX_LABEL_WIDTH`, so that one long
+    name cannot dominate it, and the names that still do not fit are dropped.
     """
-    parts: list[str] = []
-    x = float(inset)
+    if not entries:
+        return [], 0
     right = width - inset
-    y_swatch = (_LEGEND_OFFSET - _LEGEND_SWATCH) / 2
-    y_text = _LEGEND_OFFSET / 2 + 3.0
-    for label, color in entries:
-        text = _clip_label(label, _LEGEND_MAX_LABEL_WIDTH, 9.0)
-        text_width = len(text) * 9.0 * _CHAR_WIDTH_RATIO
-        chip_width = _LEGEND_SWATCH + _LEGEND_SWATCH_GAP + text_width
-        if x + chip_width > right:
+    labels = [label for label, _ in entries]
+
+    def fits(text: str, x: float) -> bool:
+        return x + _legend_chip_width(text) <= right
+
+    room = right - inset - _legend_chip_width("")
+    texts = [label if fits(label, inset) else _clip_name(label, room) for label in labels]
+    places = _place_legend(texts, inset=inset, right=right)
+    if not wrap and (texts != labels or places[-1][0] > 0):
+        texts = [_clip_name(label, _LEGEND_MAX_LABEL_WIDTH) for label in labels]
+        places = _place_legend(texts, inset=inset, right=right)
+
+    parts: list[str] = []
+    last_row = 0
+    for (_, color), text, (row, x) in zip(entries, texts, places, strict=True):
+        if not wrap and (row > 0 or not fits(text, x)):
             break
+        last_row = row
+        middle = _LEGEND_OFFSET / 2 + row * _LEGEND_ROW_STEP
         parts.append(
-            f'<rect x="{x:.2f}" y="{y_swatch:.2f}" width="{_LEGEND_SWATCH:.2f}" '
-            f'height="{_LEGEND_SWATCH:.2f}" fill="{_attr(color)}"/>'
+            f'<rect x="{x:.2f}" y="{middle - _LEGEND_SWATCH / 2:.2f}" '
+            f'width="{_LEGEND_SWATCH:.2f}" height="{_LEGEND_SWATCH:.2f}" fill="{_attr(color)}"/>'
         )
         text_x = x + _LEGEND_SWATCH + _LEGEND_SWATCH_GAP
         parts.append(
-            f'<text x="{text_x:.2f}" y="{y_text:.2f}" fill="{_attr(theme.text)}" '
+            f'<text x="{text_x:.2f}" y="{middle + 3.0:.2f}" fill="{_attr(theme.text)}" '
             f'font-size="9" text-anchor="start">{_esc(text)}</text>'
         )
-        x += chip_width + _LEGEND_CHIP_GAP
-    return parts
+    return parts, int(_LEGEND_OFFSET + last_row * _LEGEND_ROW_STEP)
 
 
-def _wrap_axis_with_legend(
-    width: int,
-    content_height: int,
-    body: str,
+def _sparkline_axis_parts(
+    x_domain: tuple[float, float],
     *,
-    legend: Sequence[tuple[str, str]] | None,
-    inset: int,
-    theme: Theme,
-) -> str:
-    """Finish `sparkline_axis`: prepend a legend row and grow `height`, or return `body` as-is."""
-    if not legend:
-        return _svg(width, content_height, body)
-    chips = _render_legend(legend, width=width, inset=inset, theme=theme)
-    offset = _LEGEND_OFFSET
-    return _svg(
-        width,
-        content_height + int(offset),
-        "".join(chips) + f'<g transform="translate(0, {offset:.2f})">{body}</g>',
-    )
-
-
-def sparkline_axis(
-    *,
-    x_domain: tuple[float | date, float | date],
     fmt: Format | TimeFormat,
     theme: Theme,
-    temporal: bool = False,
-    width: int = 220,
+    temporal: bool,
+    width: int,
+    plot_width: int,
+    inset: int,
+    x_gutter: float,
     height: int = 22,
-    inset: int = 3,
     target_ticks: int = 4,
-    show_endpoint: bool = True,
-    endpoint_width: int = 44,
-    y_axis_domain: tuple[float, float] | None = None,
-    y_axis_fmt: Format | None = None,
-    _x_gutter: float = 0.0,
-    legend: Sequence[tuple[str, str]] | None = None,
-) -> str:
-    """Render the shared x-axis footer for a column of sparkline rows.
+) -> tuple[list[str], int]:
+    """Draw the x-axis of a sparkline; return its fragments and height.
 
-    Parameters
-    ----------
-    x_domain
-        The x-domain of the plots above, as two numbers or two dates. A `Decimal`
-        here or in `y_axis_domain` is read as a float. Plots that
-        work out their own x-domain do not report it, so when an annotation widens
-        theirs, give them and this axis the same `x_domain`.
-    fmt
-        Callable used to label each tick. When `temporal` is True and `fmt`
-        is a `DateAxis`, the axis always renders two rows: bare sub-ticks
-        near the spine (`_select_bare_rung`) plus a grouped month/year row
-        further out (`_super_row`), each group centred over its true pixel
-        span with no tick mark of its own -- even a domain confined to a
-        single month or year still gets one group label, centred over the
-        whole width, rather than folding that context into a tick label
-        inline. The only case with no super row is a domain that itself
-        spans years at year-tick granularity, where nothing is coarser to
-        group by; that renders bare year ticks alone. Any other callable,
-        temporal or not, is called once per tick exactly as given.
-    theme
-        Supplies the axis colour and label size.
-    temporal
-        Use calendar-aware selection (real month/quarter/year boundaries)
-        instead of `nice_ticks` (decimal steps). Dates in `x_domain` turn this
-        on; set it when `x_domain` holds seconds since 1970.
-    width, height, inset
-        Geometry in pixels. A two-row axis (see `fmt` above) adds a fixed
-        offset to `height` for the grouped row; that addition is not
-        configurable.
-    target_ticks
-        Approximate number of ticks wanted.
-    show_endpoint, endpoint_width
-        Must be given the same values passed to `sparkline_bar` for the same
-        rows: both carve the same fixed reserve out of `width`.
-    y_axis_domain, y_axis_fmt
-        To align with a standalone `sparkline_bar` or `sparkline_multi` whose
-        y-axis is enabled, pass the plot's `domain` and effective `y_axis_fmt`.
-        The footer then reserves the same label gutter and projects its ticks
-        directly beneath the plot's points. Both values are required together.
-    legend
-        `(label, color)` pairs for a series-overlay column, drawn as a
-        swatch+label chip row above the axis spine; `height` grows by the
-        reserved offset when set. `None` (the default) omits the row
-        entirely and leaves `height` unchanged. Ticks project over the
-        same inner width either way -- the legend only adds vertical
-        space, never changes horizontal geometry.
-
-    Returns
-    -------
-    str
-        A complete ``<svg>`` element.
-
-    Raises
-    ------
-    SpecError
-        When `x_domain` mixes a date and a number, or times with and without a time
-        zone, or its dates are out of order; or when the labels leave no room for
-        the axis.
+    `plot_width` is `width` without the endpoint reserve, and `x_gutter` the reserve for
+    y-axis labels.
     """
-    placed = place_x((), x_domain, (), name="sparkline_axis", temporal=temporal)
-    x_domain, temporal = cast("tuple[float, float]", placed.x_domain), placed.temporal
     low, high = x_domain
-    y_axis_domain = None if y_axis_domain is None else as_float_range(y_axis_domain)
-    if (y_axis_domain is None) != (y_axis_fmt is None):
-        raise SpecError("sparkline_axis y_axis_domain and y_axis_fmt must be provided together.")
-    x_gutter = (
-        _sparkline_y_axis_gutter((y_axis_domain,), y_axis_fmt)
-        if y_axis_domain is not None and y_axis_fmt is not None
-        else _x_gutter
-    )
-    plot_width = width - endpoint_width if show_endpoint else width
-    horizontal_span = plot_width - x_gutter - 2 * inset
-    if x_gutter > 0.0 and horizontal_span < 1:
-        raise SpecError(
-            "Sparkline horizontal projection span must be at least 1 pixel: "
-            f"width ({width}) - endpoint_width "
-            f"({endpoint_width if show_endpoint else 0}) - y_axis_gutter "
-            f"({x_gutter:.2f}) - 2*inset ({2 * inset}) = {horizontal_span:.2f}; "
-            "use a compact y_axis_fmt or increase width."
-        )
     project_inner = _projector(x_domain, plot_width - x_gutter, inset)
 
     def project(value: float) -> float:
@@ -2593,14 +2669,7 @@ def sparkline_axis(
                             theme=theme,
                         )
                     )
-                    return _wrap_axis_with_legend(
-                        width,
-                        height + int(_SUPER_ROW_OFFSET),
-                        "".join(parts),
-                        legend=legend,
-                        inset=inset,
-                        theme=theme,
-                    )
+                    return parts, height + int(_SUPER_ROW_OFFSET)
                 # No super row could be built -- nothing coarser for a
                 # year-granular sub-row, or (in principle) a collision
                 # `_resolve_collisions` can't clear by dropping an edge.
@@ -2632,8 +2701,131 @@ def sparkline_axis(
             theme=theme,
         )
     )
-    return _wrap_axis_with_legend(
-        width, height, "".join(parts), legend=legend, inset=inset, theme=theme
+    return parts, height
+
+
+def sparkline_axis(
+    *,
+    x_domain: tuple[float | date, float | date],
+    fmt: Format | TimeFormat,
+    theme: Theme,
+    temporal: bool = False,
+    width: int = 220,
+    height: int = 22,
+    inset: int = 3,
+    target_ticks: int = 4,
+    show_endpoint: bool = True,
+    endpoint_width: int = 44,
+    y_axis_domain: tuple[float, float] | None = None,
+    y_axis_fmt: Format | None = None,
+    _x_gutter: float = 0.0,
+    legend: Sequence[tuple[str, str]] | None = None,
+) -> str:
+    """Render an x-axis to share between several sparklines, such as a column of rows.
+
+    A single `sparkline_bar` or `sparkline_multi` draws its own with `show_axis=True`.
+
+    Parameters
+    ----------
+    x_domain
+        The x-domain of the plots above, as two numbers or two dates. A `Decimal`
+        here or in `y_axis_domain` is read as a float. Plots that
+        work out their own x-domain do not report it, so when an annotation widens
+        theirs, give them and this axis the same `x_domain`.
+    fmt
+        Callable used to label each tick. When `temporal` is True and `fmt`
+        is a `DateAxis`, the axis always renders two rows: bare sub-ticks
+        near the spine (`_select_bare_rung`) plus a grouped month/year row
+        further out (`_super_row`), each group centred over its true pixel
+        span with no tick mark of its own -- even a domain confined to a
+        single month or year still gets one group label, centred over the
+        whole width, rather than folding that context into a tick label
+        inline. The only case with no super row is a domain that itself
+        spans years at year-tick granularity, where nothing is coarser to
+        group by; that renders bare year ticks alone. Any other callable,
+        temporal or not, is called once per tick exactly as given.
+    theme
+        Supplies the axis colour and label size.
+    temporal
+        Use calendar-aware selection (real month/quarter/year boundaries)
+        instead of `nice_ticks` (decimal steps). Dates in `x_domain` turn this
+        on; set it when `x_domain` holds seconds since 1970.
+    width, height, inset
+        Geometry in pixels. A two-row axis (see `fmt` above) adds a fixed
+        offset to `height` for the grouped row; that addition is not
+        configurable.
+    target_ticks
+        Approximate number of ticks wanted.
+    show_endpoint, endpoint_width
+        Must be given the same values passed to `sparkline_bar` for the same
+        rows: both carve the same fixed reserve out of `width`.
+    y_axis_domain, y_axis_fmt
+        To align with a standalone `sparkline_bar` or `sparkline_multi` whose
+        y-axis is enabled, pass the plot's `domain` and effective `y_axis_fmt`.
+        The footer then reserves the same label gutter and projects its ticks
+        directly beneath the plot's points. Both values are required together.
+    legend
+        `(label, color)` pairs for a series-overlay column, drawn as a
+        swatch+label chip row above the axis spine; `height` grows by the
+        reserved offset when set. Names are shown in full when they all fit on
+        the row; otherwise long ones are shortened, and those left over
+        dropped. `None` (the default) omits the row entirely and leaves
+        `height` unchanged. Ticks project over the same inner width either
+        way -- the legend only adds vertical space, never changes horizontal
+        geometry.
+
+    Returns
+    -------
+    str
+        A complete ``<svg>`` element.
+
+    Raises
+    ------
+    SpecError
+        When `x_domain` mixes a date and a number, or times with and without a time
+        zone, or its dates are out of order; or when the labels leave no room for
+        the axis.
+    """
+    placed = place_x((), x_domain, (), name="sparkline_axis", temporal=temporal)
+    x_domain, temporal = cast("tuple[float, float]", placed.x_domain), placed.temporal
+    y_axis_domain = None if y_axis_domain is None else as_float_range(y_axis_domain)
+    if (y_axis_domain is None) != (y_axis_fmt is None):
+        raise SpecError("sparkline_axis y_axis_domain and y_axis_fmt must be provided together.")
+    x_gutter = (
+        _sparkline_y_axis_gutter((y_axis_domain,), y_axis_fmt)
+        if y_axis_domain is not None and y_axis_fmt is not None
+        else _x_gutter
+    )
+    plot_width = width - endpoint_width if show_endpoint else width
+    horizontal_span = plot_width - x_gutter - 2 * inset
+    if x_gutter > 0.0 and horizontal_span < 1:
+        raise SpecError(
+            "Sparkline horizontal projection span must be at least 1 pixel: "
+            f"width ({width}) - endpoint_width "
+            f"({endpoint_width if show_endpoint else 0}) - y_axis_gutter "
+            f"({x_gutter:.2f}) - 2*inset ({2 * inset}) = {horizontal_span:.2f}; "
+            "use a compact y_axis_fmt or increase width."
+        )
+    parts, content_height = _sparkline_axis_parts(
+        x_domain,
+        fmt=fmt,
+        theme=theme,
+        temporal=temporal,
+        width=width,
+        plot_width=plot_width,
+        height=height,
+        inset=inset,
+        target_ticks=target_ticks,
+        x_gutter=x_gutter,
+    )
+    body = "".join(parts)
+    if not legend:
+        return _svg(width, content_height, body)
+    chips, offset = _render_legend(legend, width=width, inset=inset, theme=theme, wrap=False)
+    return _svg(
+        width,
+        content_height + offset,
+        "".join(chips) + f'<g transform="translate(0, {offset:.2f})">{body}</g>',
     )
 
 

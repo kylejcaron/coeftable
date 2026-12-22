@@ -28,6 +28,15 @@ def tests(session):
 
 
 @nox.session(python="3.12")
+def tests_oldest_great_tables(session):
+    """Run the test suite against the oldest supported great-tables."""
+    # The lock holds the newest release; this is the lower bound in pyproject.toml.
+    install_locked(session)
+    session.install("great-tables==0.22.0")
+    session.run("pytest", "--no-cov")
+
+
+@nox.session(python="3.12")
 def lint(session):
     """Check formatting and lint rules."""
     session.install("ruff>=0.15")
