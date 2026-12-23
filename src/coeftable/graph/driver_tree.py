@@ -1340,14 +1340,26 @@ def DriverTree(
     instead (a ratio gap has no subtraction fix), and anything above
     ``RESIDUAL_FAIL`` refuses to build. Every edge label's
     role comes from the *child's own* change, never from the raw contribution
-    sign. The change is compared with a band of twice the standard deviation
-    of the child's period-to-period log changes. When the band includes no
-    change, or no band can be calculated, the label is muted with a
-    ``" · ns"`` marker. That means the change does not stand out from the
-    child's usual movement, not that nothing changed. With
+    sign. The change is compared with a band that estimates how far the child's
+    usual movement could carry it over the window. The band widens with the window
+    only as much as the child drifts instead of bouncing around a level, and
+    with few periods it assumes drift, so with 3 or 4 periods most labels are
+    muted. A jump that stands apart from the child's other changes, such as a
+    launch, is not counted as usual movement, so it does not widen the band.
+    A child that switches levels a few times is usually coloured when it ends on
+    a different level; when it switches often, the switches count as usual
+    movement and it is muted. Finding a jump takes at least 5 periods when it
+    happens within one period, and about 13 when it builds up over two or three.
+    When the band includes no change, or no band can be calculated, the label is
+    muted with a ``" · ns"`` marker. That means the change does not stand out
+    from the child's usual movement, not that nothing changed. With
     ``direction="neutral"`` a label that has a band always takes the neutral
-    role. The band is a rule of thumb, not a statistical test: it allows for no
-    trend or seasonality and can rest on as few as two changes.
+    role. The band is a rule of thumb, not a statistical test. It makes no
+    allowance for seasonality. A gradual seasonal swing usually widens it, but a
+    sudden one, such as a December peak or a weekend dip, can be coloured as a
+    change, so start and end the window at comparable points, such as the same
+    weekday or month. A real change in a drifting metric is often muted over a
+    long window.
     """
     _validate_scalars(
         titles,

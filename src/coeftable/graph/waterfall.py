@@ -509,6 +509,13 @@ def DriverWaterfall(  # noqa: PLR0913
     up. A ``×`` breakout gets no such step; its total is the sum of the
     scaled log shares.
 
+    With three or more periods, a child without an interval or draws is muted and marked
+    ``ns`` when its change does not stand out from its usual movement, by `DriverTree`'s
+    rule of thumb. The headline percent is coloured by the same rule. It is cautious with
+    few periods: with 3 or 4, most children are muted. With two periods, such as this year's
+    and last year's, there is no usual movement to compare with, so each child is coloured
+    by the sign of its change.
+
     Levels and joint draws can come straight from long dataframes::
 
         DriverWaterfall(
@@ -809,8 +816,9 @@ def DriverWaterfallGroup(
         and `end` are values of its period column; a date also matches a timestamp at
         midnight. With a mapping, they are coordinates in `x`. Pairs may overlap or leave
         periods out. As in `DriverWaterfall`, a pair that spans three or more periods is
-        checked against the noise between them, so its steps can be marked ``ns``. A pair of
-        neighbouring periods has no noise to check, so only a child that did not change is.
+        checked against the usual movement between them, so its steps can be marked ``ns``;
+        in a pair that spans 3 or 4, most are. A pair of neighbouring periods has no usual
+        movement to check, so only a child that did not change is.
     units
         ``"percent"`` or ``"absolute"``, as for `DriverWaterfall`; each pair is measured
         from its own start.

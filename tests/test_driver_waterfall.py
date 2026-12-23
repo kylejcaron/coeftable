@@ -53,8 +53,8 @@ def _short(op: Op | None = "+") -> _Case:
     """
     series: _Series = {
         "spend": (1000.0, 1040.0, 1081.0),
-        "paid": (600.0, 620.0, 645.0),
-        "organic": (320.0, 335.0, 345.0),
+        "paid": (600.0, 622.0, 645.0),
+        "organic": (320.0, 332.0, 345.0),
     }
     titles = {"spend": "Spend", "paid": "Paid", "organic": "Organic"}
     breakout = Breakout(key="channel", label="by channel", op=op, children=("paid", "organic"))
@@ -217,6 +217,24 @@ def test_parity_with_driver_tree(name):
         assert wire.label == f"{_signed(_FMT, bar.value)} \u00b7 ns"
 
 
+def test_the_tree_and_the_waterfall_mute_drift_but_not_growth_or_a_jump():
+    # Email wanders to +10% by changes of up to 3% either way, search grows steadily by 2%,
+    # and referrals bounce around 50, then around 75.
+    email = (100.0, 102.0, 104.0, 103.0, 102.0, 105.0, 108.0, 107.0, 109.0, 108.0, 110.0)
+    search = (200.0, 204.0, 208.0, 212.0, 217.0, 221.0, 225.0, 230.0, 234.0, 239.0, 244.0)
+    referrals = (50.0, 51.0, 49.5, 50.5, 50.0, 49.0, 75.0, 76.0, 74.5, 75.5, 75.0)
+    parent = tuple(map(sum, zip(email, search, referrals, strict=True)))
+    series: _Series = {"p": parent, "email": email, "search": search, "referrals": referrals}
+    titles = {node: node.title() for node in series}
+    breakout = Breakout(key="k", label="by k", op="+", children=("email", "search", "referrals"))
+    case = (series, titles, "p", breakout, tuple(range(11)))
+    report = DriverTree(series, titles, {"p": (breakout,)}, _FMT, case[-1])
+    muted = {wire.dst: "\u00b7 ns" in (wire.label or "") for wire in report.graph.wires}
+    assert muted == {"email": True, "search": False, "referrals": False}
+    steps = [bar for bar in _bars(case) if bar.kind == "step"]
+    assert [bar.role == "inconclusive" for bar in steps] == [True, False, False]
+
+
 def test_short_fixture_residual_is_hand_computed():
     bars = _bars(_short())
     assert [(bar.kind, bar.label) for bar in bars] == [
@@ -230,7 +248,7 @@ def test_short_fixture_residual_is_hand_computed():
 
 def test_builder_svg_matches_emitter():
     card = _card(_short(), orientation="vertical", total_label="Net change")
-    # Both children grow cleanly enough that their own intervals exclude zero.
+    # Both children grow steadily enough that their own intervals exclude zero.
     steps = [Step("Paid", 4.5, role="favorable"), Step("Organic", 2.5, role="favorable")]
     expected = waterfall(
         steps,
