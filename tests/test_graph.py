@@ -496,6 +496,7 @@ def test_graph_export_surface_is_exact_and_top_level_excludes_graph():
         "ControlRef",
         "DriverTree",
         "DriverWaterfall",
+        "DriverWaterfallGroup",
         "EdgeKind",
         "EdgeStyle",
         "EventFlow",
@@ -517,7 +518,7 @@ def test_graph_export_surface_is_exact_and_top_level_excludes_graph():
         "TimelineEvent",
         "Wire",
     }
-    assert len(coeftable.graph.__all__) == 26
+    assert len(coeftable.graph.__all__) == 27
     assert set(coeftable.graph.__all__) == expected
     for name in expected:
         assert hasattr(coeftable.graph, name)
@@ -770,12 +771,14 @@ def test_every_graph_module_imports_only_foundation_or_cards_roots():
         "theme",
         "format",
         "svg",
+        "_svg_layout",
         "annotations",
         "errors",
         # Foundation-layer plot modules `DriverWaterfall` draws through.
         "_long_frame",
         "waterfall",
         "_waterfall_svg",
+        "_waterfall_multi_svg",
         "tooltips",
     }
     modules = sorted(package_dir.rglob("*.py"))

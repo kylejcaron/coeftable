@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from itertools import pairwise
 from typing import Any, NamedTuple, cast
 
@@ -21,8 +21,9 @@ from coeftable._columns import (
     _require_columns,
     as_frame,
 )
+from coeftable._points import _from_numpy, is_missing_x
 from coeftable.errors import SpecError
-from coeftable.tooltips import Tooltip, TooltipValues, _field_values
+from coeftable.tooltips import Tooltip, TooltipField, TooltipValues, _field_values
 from coeftable.waterfall import Step, Subtotal
 
 # Text whose order is time order, once every period has the same shape. The first line keeps
@@ -53,6 +54,24 @@ class StepInputs(NamedTuple):
     tooltip_values: Sequence[TooltipValues]
 
 
+class GroupedStepInputs(NamedTuple):
+    """Grouped waterfall inputs with every dataframe column already read.
+
+    Attributes
+    ----------
+    groups
+        Each group's entries, by group value.
+    tooltip
+        The caller's tooltip, without `fields` once they are resolved.
+    tooltip_values
+        The fields' values for each group, in the groups' order; empty without fields.
+    """
+
+    groups: Mapping[Any, Sequence[Step | Subtotal]]
+    tooltip: Tooltip | None
+    tooltip_values: Sequence[Sequence[TooltipValues]]
+
+
 class LevelInputs(NamedTuple):
     """Driver-tree inputs with every dataframe column already read.
 
@@ -66,12 +85,15 @@ class LevelInputs(NamedTuple):
         Names a coordinate in `x`.
     samples
         Start and end draws by node id, or None.
+    periods
+        The dataframe's period at each coordinate in `x`, or None without a dataframe.
     """
 
     series: Mapping[str, Sequence[float]]
     x: Sequence[float]
     period_label: Callable[[float], str]
     samples: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None
+    periods: Sequence[Any] | None = None
 
 
 def _draw_columns(draw: str | tuple[str, ...] | None) -> tuple[str, ...]:
@@ -294,6 +316,73 @@ def _with_subtotals(
     return [entry for step in steps for entry in (step, *after[step.label])]
 
 
+class _StepColumns(NamedTuple):
+    """The columns that a dataframe's steps are read from, once checked."""
+
+    label: str
+    value: str | None
+    interval: tuple[str, str] | None
+    samples: str | None
+    draws: tuple[str, ...]
+    fields: Sequence[TooltipField]
+
+
+def _step_columns(
+    frame: nw.DataFrame[Any],
+    *,
+    name: str,
+    label: str | None,
+    value: str | None,
+    interval: tuple[str, str] | None,
+    samples: str | None,
+    draw: str | tuple[str, ...] | None,
+    subtotals: Mapping[str, str] | None,
+    tooltip: Tooltip | None,
+    series: str | None = None,
+) -> _StepColumns:
+    """Check the column keywords, that the columns exist and that every row has a label."""
+    fields = () if tooltip is None else tooltip.fields
+    _check_keywords(
+        name=name,
+        label=label,
+        value=value,
+        interval=interval,
+        samples=samples,
+        draw=draw,
+        subtotals=subtotals,
+        fields=bool(fields),
+    )
+    label = cast(str, label)
+    draws = _draw_columns(draw)
+    named = (series, label, value, *(interval or ()), samples, *draws, *(f.source for f in fields))
+    _require_columns(frame, (column for column in named if column is not None), name=name)
+    row = _first_missing(frame.get_column(label))
+    if row is not None:
+        raise SpecError(f"{name}: label column {label!r} is missing a value in row {row}")
+    return _StepColumns(label, value, interval, samples, draws, fields)
+
+
+def _read_steps(
+    frame: nw.DataFrame[Any],
+    columns: _StepColumns,
+    subtotals: Mapping[str, str] | None,
+    *,
+    name: str,
+) -> tuple[Sequence[Step | Subtotal], tuple[TooltipValues, ...]]:
+    """Read one waterfall's entries, and its tooltip fields' values, from checked columns."""
+    label, value, interval, samples, draws, fields = columns
+    labels = [str(step) for step in frame.get_column(label).to_list()]
+    if samples is None:
+        steps = _value_steps(
+            frame, labels, name=name, label=label, value=cast(str, value), interval=interval
+        )
+    else:
+        steps = _draw_steps(frame, labels, name=name, samples=samples, draw=draws)
+    extras = tuple(_field_values(f, frame.get_column(f.source).to_list()) for f in fields)
+    entries = steps if subtotals is None else _with_subtotals(steps, subtotals, name=name)
+    return entries, extras
+
+
 def step_inputs(
     data: Sequence[Step | Subtotal] | IntoDataFrame,
     *,
@@ -356,8 +445,8 @@ def step_inputs(
             )
         return StepInputs(cast("Sequence[Step | Subtotal]", data), tooltip, tooltip_values)
 
-    fields = () if tooltip is None else tooltip.fields
-    _check_keywords(
+    columns = _step_columns(
+        frame,
         name=name,
         label=label,
         value=value,
@@ -365,30 +454,122 @@ def step_inputs(
         samples=samples,
         draw=draw,
         subtotals=subtotals,
-        fields=bool(fields),
+        tooltip=tooltip,
     )
-    label = cast(str, label)
-    draws = _draw_columns(draw)
-    named = (label, value, *(interval or ()), samples, *draws, *(f.source for f in fields))
-    _require_columns(frame, (column for column in named if column is not None), name=name)
-
-    names = frame.get_column(label)
-    row = _first_missing(names)
-    if row is not None:
-        raise SpecError(f"{name}: label column {label!r} is missing a value in row {row}")
-    labels = [str(step) for step in names.to_list()]
-    if samples is None:
-        steps = _value_steps(
-            frame, labels, name=name, label=label, value=cast(str, value), interval=interval
-        )
-    else:
-        steps = _draw_steps(frame, labels, name=name, samples=samples, draw=draws)
-    if tooltip is not None and fields:
-        extras = [_field_values(f, frame.get_column(f.source).to_list()) for f in fields]
+    entries, extras = _read_steps(frame, columns, subtotals, name=name)
+    if tooltip is not None and extras:
         tooltip_values = (*extras, *tooltip_values)
         tooltip = replace(tooltip, fields=())
-    entries = steps if subtotals is None else _with_subtotals(steps, subtotals, name=name)
     return StepInputs(entries, tooltip, tooltip_values)
+
+
+def grouped_step_inputs(
+    data: Mapping[Any, Sequence[Step | Subtotal]] | IntoDataFrame,
+    *,
+    name: str,
+    series: str | None,
+    label: str | None,
+    value: str | None,
+    interval: tuple[str, str] | None,
+    samples: str | None,
+    draw: str | tuple[str, ...] | None,
+    subtotals: Mapping[str, str] | None,
+    tooltip: Tooltip | None,
+) -> GroupedStepInputs:
+    """Read several waterfalls' entries and tooltip values from a long dataframe.
+
+    Anything that is not a dataframe is returned as it came, for the caller to check.
+
+    Parameters
+    ----------
+    data
+        Entries by group, or a dataframe with one row per group and step, or per group,
+        step and draw.
+    name
+        The surface to name in errors.
+    series
+        Column of group values. Groups keep the order in which they first appear.
+    label, value, interval, samples, draw, subtotals, tooltip
+        As for `step_inputs`.
+
+    Returns
+    -------
+    GroupedStepInputs
+        The inputs to draw.
+
+    Raises
+    ------
+    SpecError
+        When the keywords do not fit the data, or a row is missing, repeated or not
+        numeric.
+    ColumnNotFoundError
+        When a named column is absent.
+    """
+    frame = as_frame(data, name=name)
+    if frame is None:
+        keywords = {
+            "series": series,
+            "label": label,
+            "value": value,
+            "interval": interval,
+            "samples": samples,
+            "draw": draw,
+            "subtotals": subtotals,
+        }
+        used = [keyword for keyword, given in keywords.items() if given is not None]
+        if used:
+            raise SpecError(
+                f"{name}: {', '.join(used)} can be used only with a dataframe; a mapping's keys "
+                "name the groups, and its Step and Subtotal entries hold the rest; a pandas "
+                "Series needs `.reset_index()` first"
+            )
+        if tooltip is not None and tooltip.fields:
+            raise SpecError(f"{name}: Tooltip fields name columns, so they need a dataframe")
+        return GroupedStepInputs(
+            cast("Mapping[Any, Sequence[Step | Subtotal]]", data), tooltip, ()
+        )
+
+    if series is None:
+        raise SpecError(f"{name}: a dataframe needs series, the column of group names")
+    if series == label:
+        raise SpecError(
+            f"{name}: series and label both name column {series!r}; groups and steps must come "
+            "from different columns"
+        )
+    columns = _step_columns(
+        frame,
+        name=name,
+        label=label,
+        value=value,
+        interval=interval,
+        samples=samples,
+        draw=draw,
+        subtotals=subtotals,
+        tooltip=tooltip,
+        series=series,
+    )
+    keys = frame.get_column(series)
+    row = _first_missing(keys)
+    if row is not None:
+        raise SpecError(f"{name}: series column {series!r} is missing a value in row {row}")
+    rows: dict[Any, list[int]] = {}
+    try:
+        for index, key in enumerate(keys.to_list()):
+            rows.setdefault(key, []).append(index)
+    except TypeError as error:
+        raise SpecError(
+            f"{name}: series column {series!r} cannot name groups: its values are lists or records"
+        ) from error
+    groups: dict[Any, Sequence[Step | Subtotal]] = {}
+    extras: list[tuple[TooltipValues, ...]] = []
+    for key, own in rows.items():
+        groups[key], values = _read_steps(
+            frame[own], columns, subtotals, name=f"{name}: group {key!r}"
+        )
+        extras.append(values)
+    if tooltip is not None:
+        tooltip = replace(tooltip, fields=())
+    return GroupedStepInputs(groups, tooltip, extras if columns.fields else ())
 
 
 def _fixed_offset(value: Any) -> Any:
@@ -731,4 +912,108 @@ def level_inputs(
             value=value,
             draw=_draw_columns(draw),
         ),
+        periods,
     )
+
+
+def _midnight_date(value: Any) -> date | None:
+    """Return the date of a time at midnight, or None for anything else."""
+    # pandas NaT is a datetime without a time.
+    if not isinstance(value, datetime) or is_missing_x(value) or value.time() != time.min:
+        return None
+    return value.date()
+
+
+def period_finder(periods: Sequence[Any]) -> Callable[[Any], int | None]:
+    """Return a function that finds a value's position in `periods`, or None.
+
+    A date matches a time at midnight that day, and the reverse.
+    """
+    positions: dict[Any, int] = {period: index for index, period in enumerate(periods)}
+    for index, period in enumerate(periods):
+        positions.setdefault(_midnight_date(period) or period, index)
+
+    def find(value: Any) -> int | None:
+        value = _from_numpy(value)
+        try:
+            found = positions.get(value)
+        except TypeError:
+            return None
+        # A time zone would make this the date in that zone, not in the column's.
+        if found is None and getattr(value, "tzinfo", None) is None:
+            day = _midnight_date(value)
+            found = None if day is None else positions.get(day)
+        return found
+
+    return find
+
+
+def _listed(periods: Sequence[Any]) -> str:
+    """Write out the periods for an error: all of a few, or the first and last of many."""
+    ends = 3
+    few = len(periods) <= 12
+    texts = [
+        repr(_midnight_date(period) or period)
+        for period in (periods if few else (*periods[:ends], *periods[-ends:]))
+    ]
+    if few:
+        return f"[{', '.join(texts)}]"
+    return f"[{', '.join((*texts[:ends], '...', *texts[ends:]))}] ({len(periods)} in all)"
+
+
+def period_pairs(
+    pairs: object, periods: Sequence[Any], *, name: str
+) -> dict[tuple[Any, Any], tuple[int, int]]:
+    """Find the positions in `periods` of each pair's start and end.
+
+    Parameters
+    ----------
+    pairs
+        ``(start, end)`` values of `periods`, matched as by `period_finder`.
+    periods
+        Every period, in order.
+    name
+        What to call `pairs` in errors.
+
+    Returns
+    -------
+    dict
+        Positions by the caller's pair, in the caller's order.
+
+    Raises
+    ------
+    SpecError
+        When there are fewer than two pairs, or one is not a pair, repeats another, is not
+        in order or names an unknown period.
+    """
+    if isinstance(pairs, (str, bytes)) or not isinstance(pairs, Iterable):
+        raise SpecError(f"{name} must be a sequence of (start, end) pairs")
+    find = period_finder(periods)
+
+    def position(value: Any, *, where: str) -> int:
+        found = find(value)
+        if found is None:
+            raise SpecError(
+                f"{where} names {value!r}, which is not a period; the periods are "
+                f"{_listed(periods)}"
+            )
+        return found
+
+    found: dict[tuple[Any, Any], tuple[int, int]] = {}
+    entries = list(pairs)
+    for index, entry in enumerate(entries):
+        where = f"{name}[{index}]"
+        if isinstance(entry, (str, bytes)) or not isinstance(entry, Sequence) or len(entry) != 2:
+            raise SpecError(f"{where} must be a (start, end) pair, got {entry!r}")
+        start, end = entry
+        ends = (position(start, where=where), position(end, where=where))
+        if ends[0] >= ends[1]:
+            raise SpecError(f"{where} starts at {start!r}, which must come before its end {end!r}")
+        if ends in found.values():
+            raise SpecError(
+                f"{where} repeats {name.rpartition('.')[2]}[{[*found.values()].index(ends)}]"
+            )
+        found[start, end] = ends
+    if len(entries) < 2:
+        raise SpecError(f"{name} needs at least two (start, end) pairs, got {len(entries)}")
+    return found

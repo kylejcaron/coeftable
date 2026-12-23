@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from coeftable._svg_layout import _projector
 from coeftable.cards.adornments import Callout, InlineSvg, TextBlock
 from coeftable.cards.chrome import DEFAULT_CHROME, CardChrome, line_height
 from coeftable.cards.measure import _budget, text_line_plan
@@ -32,7 +33,6 @@ from coeftable.graph.driver_tree import (
 )
 from coeftable.graph.honesty import RESIDUAL_WARN, identity_gap, log_ratio
 from coeftable.graph.timeline import TimelineEvent, default_period_label
-from coeftable.svg import _projector
 
 _FMT = Percent(decimals=1)
 
@@ -113,6 +113,32 @@ def _short_fixture(**kwargs: Any) -> GraphReport:
     return DriverTree(series, titles, breakouts, _FMT, x, **kwargs)
 
 
+@pytest.mark.parametrize(
+    ("parent", "first", "fmt", "expected"),
+    [
+        # The levels miss by at most 0.4%, but the change by 0.4 + 0.2 - 0.2 pp.
+        ((1000.0, 1001.0, 1002.0), (600.0, 602.0, 604.0), _FMT, ["-0.4% \u00b7 ns"]),
+        ((1000.0, 1001.0, 1002.0), (600.0, 602.0, 604.0), Percent(decimals=0), []),
+        # Exact, but the shares sum to the change only up to float rounding.
+        ((996.1, 998.3, 1000.7), (600.1, 601.3, 602.7), lambda v: f"{v:.3g}", []),
+    ],
+    ids=["shows", "formats_as_zero", "float_noise"],
+)
+def test_a_small_additive_gap_gets_a_residual_when_it_would_show(parent, first, fmt, expected):
+    series = {"p": parent, "a": first, "b": (396.0, 397.0, 398.0)}
+    report = DriverTree(
+        series,
+        {node: node.upper() for node in series},
+        {"p": (Breakout(key="k", label="by k", op="+", children=("a", "b")),)},
+        fmt,
+        (0.0, 1.0, 2.0),
+    )
+    assert [w.label for w in report.graph.wires if w.dst == "resid_p_k"] == expected
+    # The level gap would round to a confusing 0%, so the card names the change instead.
+    subtitles = [card.subtitle for node, card in report.graph.nodes if node == "resid_p_k"]
+    assert subtitles == ["unexplained part of the change"] * len(expected)
+
+
 def _broken_fixture() -> GraphReport:
     """A + B is exactly 55% of the parent at every point: explains under 80%."""
     x = (0.0, 1.0, 2.0)
@@ -157,7 +183,7 @@ def _tradeoff_fixture() -> GraphReport:
     its alternative."""
     import math
 
-    a_changes = [0.3, 0.1, 0.25, 0.05]
+    a_changes = [0.35, 0.25, 0.3, 0.2]  # steady enough that `a` is not muted
     b_changes = [-0.2 * change - 0.5 for change in a_changes]  # linear in a_changes => r == -1.0
     a = [100.0]
     for change in a_changes:
@@ -198,7 +224,7 @@ def _tradeoff_duplicate_titles_fixture() -> GraphReport:
     warning regardless of the duplicate title."""
     import math
 
-    a_changes = [0.3, 0.1, 0.25, 0.05]
+    a_changes = [0.35, 0.25, 0.3, 0.2]  # steady enough that `a` is not muted
     b_changes = [-0.2 * change - 0.5 for change in a_changes]  # linear in a_changes => r == -1.0
     a = [100.0]
     for change in a_changes:

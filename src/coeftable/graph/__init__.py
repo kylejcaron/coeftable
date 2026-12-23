@@ -24,7 +24,7 @@ from coeftable.graph.model import (
 from coeftable.graph.product_flow import ProductFlow, ProductStep, ProductStepKind
 from coeftable.graph.report import GraphReport, MeasuredReport
 from coeftable.graph.timeline import TimelineEvent
-from coeftable.graph.waterfall import DriverWaterfall
+from coeftable.graph.waterfall import DriverWaterfall, DriverWaterfallGroup
 
 __all__ = [
     "Atom",
@@ -33,6 +33,7 @@ __all__ = [
     "ControlRef",
     "DriverTree",
     "DriverWaterfall",
+    "DriverWaterfallGroup",
     "EdgeKind",
     "EdgeStyle",
     "EventFlow",

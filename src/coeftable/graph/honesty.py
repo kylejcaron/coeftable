@@ -3,6 +3,11 @@
 Pure functions over level series. Nothing here knows about cards, graphs, or
 HTML: a decomposition's credibility is arithmetic, and keeping it separate is
 what makes it testable.
+
+The bands and the trade-off threshold here are rules of thumb, not statistical
+tests. They know nothing of seasonality and accept as few as three observations,
+which is two changes. Only `endpoint_interval` allows for changes that build on
+each other; the ribbon and the trade-off check treat each period as independent.
 """
 
 from __future__ import annotations
@@ -11,12 +16,37 @@ import math
 import statistics
 import sys
 from collections.abc import Sequence
+from functools import partial
+from itertools import pairwise, takewhile
 
 from coeftable.errors import SpecError
 
 RESIDUAL_WARN = 0.005
 RESIDUAL_FAIL = 0.20
 TRADEOFF_R = -0.5
+
+# Two-sided 95% Student t quantiles for 1 to 30 degrees of freedom, then the
+# normal quantile plus a term in 1/df, within 0.2% of the exact value.
+_T_95 = (
+    *(12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228),
+    *(2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086),
+    *(2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042),
+)
+_T_95_LIMIT = 1.96
+_T_95_SLOPE = 2.372
+
+# The lag-1 autocorrelation of the changes is -0.5 for a series that only bounces
+# around a level, and 0 for one that drifts. Momentum is capped as far above 0.
+_BOUNCING = -0.5
+_MAX_MOMENTUM = 0.5
+# Changes needed before the measured autocorrelation is taken at face value.
+_TRUSTED_CHANGES = 20
+
+# How rarely ordinary movement should have a change this far from the others, how
+# many of the changes may be left out as such, and how many must stay to judge by.
+_APART_LEVEL = 0.05
+_MAX_APART_SHARE = 0.25
+_MIN_USUAL_CHANGES = 3
 
 # Below this magnitude a positive double is subnormal and has lost most of
 # its precision; a quotient landing here is not trustworthy even though it
@@ -152,27 +182,138 @@ def _percent(log_change: float) -> float:
     return percent
 
 
-def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
-    """Percent change first-to-last with its +/-2 sigma band, as percentages.
+def _t_95(df: int) -> float:
+    """Two-sided 95% Student t quantile."""
+    return _T_95[df - 1] if df <= len(_T_95) else _T_95_LIMIT + _T_95_SLOPE / df
 
-    The band is 2*stdev(changes), not 2*level_noise: the endpoint comparison
-    carries the noise of both endpoints.
+
+def _t_tail(unexplained: float, df: int) -> float:
+    """Two-sided Student t p-value, where `unexplained` is ``df / (df + t**2)``.
+
+    The finite series for whole degrees of freedom (Abramowitz and Stegun, 26.7.3
+    and 26.7.4), exact up to rounding.
+    """
+    sine = math.sqrt(1.0 - unexplained)
+    odd = df % 2
+    term = math.sqrt(unexplained) if odd else 1.0
+    total = 0.0
+    for step in range(1 + odd, df, 2):
+        total += term
+        term *= unexplained * step / (step + 1)
+    if odd:
+        return 1.0 - 2.0 / math.pi * (math.asin(sine) + sine * total)
+    return 1.0 - sine * total
+
+
+def _is_rarer(unexplained: float, df: int, level: float) -> bool:
+    """Whether the `_t_tail` p-value is below `level`."""
+    # The normal tail is always thinner and takes no series, so it settles most changes.
+    if unexplained > 0.0:
+        half_t_squared = df * (1.0 - unexplained) / unexplained / 2.0
+        if math.erfc(math.sqrt(half_t_squared)) >= level:
+            return False
+    return _t_tail(unexplained, df) < level
+
+
+def _changes_apart(changes: Sequence[float]) -> frozenset[int]:
+    """Positions of the few changes that stand clearly apart from all the others.
+
+    Each is compared with the changes nearer to the median than itself, as a new
+    observation would be, at a level shared between the changes it could have been.
+    """
+    count = len(changes)
+    median = statistics.median(changes)
+    distances = [abs(change - median) for change in changes]
+    nearest = sorted(range(count), key=distances.__getitem__)
+    most_apart = max(1, int(count * _MAX_APART_SHARE))
+    fewest_usual = max(_MIN_USUAL_CHANGES, count - most_apart)
+
+    def equally_far(one: int, other: int) -> bool:
+        return _is_effectively_constant((distances[one], distances[other]))
+
+    # Running mean and sum of squares of the `size` nearest changes.
+    mean = squares = 0.0
+    for size, index in enumerate(nearest):
+        weight = size / (size + 1)
+        # Rounding orders changes that are equally far out, so they are left out together,
+        # and only if the one nearest to the mean stands apart.
+        if size >= fewest_usual and not equally_far(index, nearest[size - 1]):
+            tied = takewhile(partial(equally_far, index), nearest[size:])
+            closest = min((changes[position] for position in tied), key=lambda c: abs(c - mean))
+            # Rounding noise in otherwise equal changes does not stand apart.
+            if not _is_effectively_constant((closest, mean)):
+                unexplained = squares / (squares + (closest - mean) ** 2 * weight)
+                if _is_rarer(unexplained, size - 1, _APART_LEVEL / (size + 1)):
+                    return frozenset(nearest[size:])
+        gap = changes[index] - mean
+        mean += gap / (size + 1)
+        squares += gap * gap * weight
+    return frozenset()
+
+
+def _endpoint_band(changes: Sequence[float]) -> float:
+    """How far a series with these log changes usually moves from first to last."""
+    count = len(changes)
+    # A jump is not usual movement. It keeps its place, with no deviation of its own.
+    apart = _changes_apart(changes)
+    usual = count - len(apart)
+    mean = math.fsum(c for index, c in enumerate(changes) if index not in apart) / usual
+    deviations = [0.0 if index in apart else c - mean for index, c in enumerate(changes)]
+    squares = math.fsum(deviation * deviation for deviation in deviations)
+    # Whether each change tends to undo the last (bouncing around a level), ignore it
+    # (drift) or repeat it (momentum). Two changes cannot tell: theirs is always -0.5.
+    autocorrelation = 0.0
+    if count > 2 and squares > 0.0:
+        autocorrelation = math.fsum(a * b for a, b in pairwise(deviations)) / squares
+    # Measured around their own mean, few changes look more like bouncing than they are;
+    # 1/count corrects that. Anything below pure bouncing is chance, so it is cut first.
+    autocorrelation = min(_MAX_MOMENTUM, max(_BOUNCING, autocorrelation) + 1.0 / count)
+    # A few changes say little about which it is, so lean towards drift.
+    autocorrelation *= min(1.0, count / _TRUSTED_CHANGES)
+    # Variance of the sum of the changes, in units of one change's: `count` for drift,
+    # about 3 for bouncing over a long window.
+    growth = count + 2.0 * (count - 1) * autocorrelation
+    # Student's t allows for a spread estimated from few changes.
+    band = _t_95(usual - 1) * math.sqrt(squares / (usual - 1) * growth)
+    # Without its jumps a series can be exactly flat; rounding is still not a change.
+    return max(band, _CONSTANT_CHANGE_ABS_TOL)
+
+
+def endpoint_interval(series: Sequence[float]) -> tuple[float, float, float]:
+    """Percent change first-to-last with a rule-of-thumb band, as percentages.
+
+    The band is how far the series' usual movement could carry it over the
+    window. It starts from the spread of the period-to-period log changes and
+    widens with the number of periods only as much as those changes build on
+    each other: hardly at all for a series that bounces around a level, with
+    the square root of the window for one that drifts. With few periods it
+    leans towards drift, so it is wide. It is not a confidence interval, and it
+    makes no allowance for seasonality.
+
+    A few changes that stand clearly apart from the others, such as a launch,
+    are not counted as usual movement, so they do not widen the band. Telling
+    them apart takes at least 5 periods for a jump within one period, and about
+    13 for a change that builds up over two or three.
+
+    A change too large for a percentage is refused. When only the upper bound
+    is too large, it is cut off at the largest float: callers read which side
+    of 0 a bound is on, and that does not change.
     """
     values = _levels(series, name="series")
-    changes = weekly_log_changes(values)
-    band = 2.0 * statistics.stdev(changes)
+    band = _endpoint_band(weekly_log_changes(values))
     total = log_ratio(values[-1], values[0])
-    return (
-        _percent(total),
-        _percent(total - band),
-        _percent(total + band),
-    )
+    percent = _percent(total)
+    try:
+        upper = _percent(total + band)
+    except SpecError:
+        upper = sys.float_info.max
+    return (percent, _percent(total - band), upper)
 
 
 def ribbon_bounds(
     series: Sequence[float],
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Multiplicative +/-2 sigma bounds around each observed level."""
+    """Rule-of-thumb bounds around each level: two `level_noise` either way, multiplied."""
     values = _levels(series, name="series")
     sigma = level_noise(values)
     purpose = "a +/-2 sigma ribbon"
@@ -268,8 +409,10 @@ def implied_series(children: Sequence[Sequence[float]], op: str) -> tuple[float,
     return tuple(_combine_column(tuple(column), op) for column in columns)
 
 
-def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], op: str) -> float:
-    """Mean relative discrepancy between a parent and its combined children."""
+def _parent_and_implied(
+    parent: Sequence[float], children: Sequence[Sequence[float]], op: str
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Coerce the parent and combine its children, refusing empty or mismatched series."""
     try:
         values = tuple(float(value) for value in parent)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -279,6 +422,12 @@ def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], o
     implied = implied_series(children, op)
     if len(implied) != len(values):
         raise SpecError("decomposition children must match the parent's length")
+    return values, implied
+
+
+def identity_gap(parent: Sequence[float], children: Sequence[Sequence[float]], op: str) -> float:
+    """Mean relative discrepancy between a parent and its combined children."""
+    values, implied = _parent_and_implied(parent, children, op)
     for value in values:
         if not math.isfinite(value) or value == 0.0:
             raise SpecError("decomposition parent values must be finite and non-zero")
@@ -367,14 +516,8 @@ def endpoint_identity_gap(
     (`log_ratio(child[-1], child[0])`), so whether to trust them has to be
     judged at the endpoints too, not smoothed away by an in-between average.
     """
-    implied = implied_series(children_series, op)
-    # Coerced the way `identity_gap` coerces its own parent, so this public
-    # function meets the module's one contract -- only `SpecError` escapes --
-    # for non-numeric input as well as for zero and non-finite input.
-    try:
-        first, last = float(parent_series[0]), float(parent_series[-1])
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise SpecError("decomposition parent values must be finite numbers") from exc
+    values, implied = _parent_and_implied(parent_series, children_series, op)
+    first, last = values[0], values[-1]
     for value in (first, last):
         if not math.isfinite(value) or value == 0.0:
             raise SpecError("decomposition parent values must be finite and non-zero")

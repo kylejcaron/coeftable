@@ -20,11 +20,21 @@ def test_plots_imports_only_foundation_modules():
     import coeftable._long_frame as long_frame
     import coeftable._points as points
     import coeftable._ranges as ranges
+    import coeftable._waterfall_multi_svg as waterfall_multi_svg
     import coeftable._waterfall_svg as waterfall_svg
     import coeftable.plots as plots
     import coeftable.waterfall as waterfall
 
-    for module in (plots, waterfall, waterfall_svg, long_frame, columns, points, ranges):
+    for module in (
+        plots,
+        waterfall,
+        waterfall_svg,
+        waterfall_multi_svg,
+        long_frame,
+        columns,
+        points,
+        ranges,
+    ):
         tree = ast.parse(Path(module.__file__).read_text())
         imported: set[str] = set()
         for node in ast.walk(tree):

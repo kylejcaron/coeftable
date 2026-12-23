@@ -308,6 +308,30 @@ from dataclasses import replace
 my_theme = replace(BLUE, favorable="#0072B2")
 ```
 
+Colours do not adapt to each other. `surface` is the table background and `band`
+fills alternating rows, so darkening only `surface` leaves the light bands and
+the dark text in place. For a dark table, set them
+together with the colours drawn on top:
+
+```python
+dark = replace(
+    MONO,
+    surface="#1E1E1E",
+    band="#2A2A2A",
+    text="#F0F0F0",
+    muted="#B0B0B0",
+    axis="#B0B0B0",
+    rule="#4A4A4A",
+    favorable="#F0F0F0",
+    unfavorable="#F0F0F0",
+    inconclusive="#7A7A7A",
+    neutral="#B0B0B0",
+)
+```
+
+Tables with several series or gradient dotplots also need a `series_palette` or
+`dotplot_palette` that shows up on the dark background.
+
 Use `with_direction` to mark rows where lower values are favourable (reusing
 the `df` frame from [Quick start](#quick-start)):
 
@@ -606,11 +630,11 @@ the bounds and `ref`, plus a little padding. Pass `x_domain` or `domain` to set
 one yourself.
 
 **Several lines and an axis.** `sparkline_multi` draws one line per value of
-the `series` column. A standalone sparkline has no x-axis of its own, so draw
-one with `sparkline_axis` and place it underneath:
+the `series` column. `show_axis=True` adds the x-axis under the plot, and a
+legend above it when there are two or more lines:
 
 ```python
-from coeftable.plots import sparkline_axis, sparkline_multi
+from coeftable.plots import sparkline_multi
 
 # One row per month and arm.
 arms = pl.DataFrame({
@@ -618,23 +642,19 @@ arms = pl.DataFrame({
     "arm": ["Control"] * 3 + ["Treatment"] * 3,
     "rate": [3.1, 3.0, 3.2, 3.1, 3.6, 4.1],
 })
-colors = {"Control": "#9E9E9E", "Treatment": "#4C72B0"}
-x_domain = (arms["month"].min(), arms["month"].max())
-
-lines = sparkline_multi(
-    data=arms, x="month", y="rate", series="arm",
-    series_colors=colors, x_domain=x_domain,
-)
-axis = sparkline_axis(
-    x_domain=x_domain, fmt=ct.DateAxis(), theme=DEFAULT, legend=list(colors.items())
-)
-html = lines + axis
+lines = sparkline_multi(data=arms, x="month", y="rate", series="arm", show_axis=True)
 ```
 
-Give the plot and the axis the same `x_domain`, and the same `width`, `inset`,
-`show_endpoint` and `endpoint_width` if you change them. If the plot has
-`show_y_axis=True`, also set its `domain` and `y_axis_fmt`, and pass them to the
-axis as `y_axis_domain` and `y_axis_fmt`.
+Choose the colors with `series_colors={"Control": "#9E9E9E"}`.
+
+`sparkline_bar` takes `show_axis=True` too. In both, `axis_fmt` formats the tick
+labels, and `height` sets the height of the plot alone, so the axis and legend
+make the `<svg>` taller.
+
+To put one axis under several plots, draw it with `sparkline_axis` and give it
+and every plot the same `x_domain`, `width`, `inset`, `show_endpoint` and
+`endpoint_width`; if the plots have a y-axis, also give them the same `domain`
+and `y_axis_fmt`, and pass those to the axis as `y_axis_domain` and `y_axis_fmt`.
 
 **Lists.** Without a dataframe, pass the points as lists, in the order to draw
 them:
@@ -677,7 +697,8 @@ include it. These plots have no reference line unless you pass `ref`.
 forest plots, and `ResolvedRule` and `ResolvedBand`, which add reference lines
 and shaded intervals through [`annotations=`](#plot-annotations). Because a
 standalone plot and a table column share one `Theme`, a report that mixes both
-stays visually consistent. `waterfall` is covered in its own section below.
+stays visually consistent. `waterfall` and `waterfall_multi` are covered in the
+next section.
 
 ## Waterfall plots
 
@@ -945,15 +966,19 @@ and `tooltip` work as for `waterfall`.
 
 **Same numbers as the tree.** Without `intervals` or `samples`, the step
 values, their colours and the `×` gap badge equal `DriverTree`'s wire
-contributions, node colours and badge for the same breakout. (With only two
+contributions, node colours and badge for the same breakout. The colours follow
+a rule of thumb, not a statistical test; [Driver-tree
+reports](#driver-tree-reports-experimental) says what they do and do not mean.
+(With only two
 observations, which `DriverTree` does not accept, a step is coloured by its
-child's own change.) One difference: the tree adds an "Unattributed" card to a
-`+` breakout only when the children miss the parent by more than 0.5% of its
-level, averaged over the periods or at either endpoint, whichever is larger.
-The waterfall adds an "Unattributed" step whenever the gap does not format to
-zero under `fmt`, so for a `+` breakout its total bar equals the observed
+child's own change.) Both add an "Unattributed" part to a `+` breakout whenever
+the children's contributions miss the parent's change by an amount that does
+not format to zero under `fmt`. So the waterfall's total bar equals the observed
 change to within `fmt`'s rounding (a gap that formats to zero draws no
-residual, and the bar is the plain sum of the steps). A `×` breakout never
+residual, and the bar is the plain sum of the steps). One difference: the tree
+also adds the card when the children miss the parent's level by more than 0.5%,
+averaged over the periods or at either endpoint, whichever is larger, even if
+the change adds up. A `×` breakout never
 gets a residual step. Past that 0.5% tolerance it gets the gap badge, as in
 the tree, and the total bar equals the observed change. Within the tolerance
 the total bar is the change the children imply, and each endpoint may miss
@@ -985,6 +1010,116 @@ levels, per-card trends and the noise and trade-off checks. Use
 `DriverWaterfall` to present one breakout as a single bridge, such as Q1 to
 Q2. Without `samples`, its total bar equals the observed change, to within
 `fmt`'s rounding, for `+` breakouts and for `×` breakouts past the tolerance.
+To compare several pairs of periods, use `DriverWaterfallGroup`, below.
+
+### Grouped waterfalls
+
+`waterfall_multi` draws several waterfalls on one axis, such as one per period.
+Pass a dataframe with one row per group and step, and name the group column in
+`series`. In a card, use the region `GroupedWaterfall`:
+
+```python
+import coeftable as ct
+import polars as pl
+from coeftable.cards import Card, GroupedWaterfall
+from coeftable.plots import waterfall_multi
+
+# One row per period and driver.
+changes = pl.DataFrame({
+    "period": ["Q1 → Q2"] * 3 + ["Q2 → Q3"] * 3,
+    "driver": ["Traffic", "Conversion rate", "Avg order value"] * 2,
+    "change": [5.2, 4.1, -1.6, 2.4, -0.9, 1.8],
+})
+pp = ct.Number(decimals=1, suffix=" pp")
+svg = waterfall_multi(changes, label="driver", value="change", series="period", fmt=pp)
+card = Card("Revenue", content=[
+    GroupedWaterfall(changes, label="driver", value="change", series="period", fmt=pp),
+])
+html = card.as_raw_html()
+```
+
+Groups follow the order of the rows, so sort by period first if they are not in
+order. Steps follow the first group's order.
+
+Colour shows the group, so the good and bad colours of a single waterfall do not
+apply. A small arrow on each step's bar shows its direction; a bar too short for
+one still has its signed value. Set colours with `series_colors`, such as
+`series_colors={"Q1 → Q2": "#9E9E9E", "Q2 → Q3": "#4C72B0"}`.
+
+**Every group needs the same steps.** A missing row is an error rather than a
+guess, because it can mean no change or missing data. If it means no change, add
+the row with a 0:
+
+```python
+import pandas as pd
+
+partial = changes.head(5)  # Q2 → Q3 has no "Avg order value" row
+
+# polars
+periods = partial.select(pl.col("period").unique(maintain_order=True))
+steps = partial.select(pl.col("driver").unique(maintain_order=True))
+missing = periods.join(steps, how="cross").join(
+    partial, on=["period", "driver"], how="anti", maintain_order="left"
+)
+filled = pl.concat([partial, missing.with_columns(change=0.0)], how="diagonal_relaxed")
+
+# pandas
+df = pd.DataFrame(partial.to_dict(as_series=False))
+pairs = pd.MultiIndex.from_product(
+    [df["period"].unique(), df["driver"].unique()], names=["period", "driver"]
+)
+filled = df.set_index(["period", "driver"]).reindex(pairs, fill_value=0).reset_index()
+
+svg = waterfall_multi(filled, label="driver", value="change", series="period", fmt=pp)
+```
+
+Both keep the order of the groups and steps. A row that is present but has no
+value stays empty, and is still an error.
+
+`order="magnitude"` and `max_steps` rank a step by its largest absolute change
+in any group, so every group shows the same steps in the same order.
+`observed_total` takes a mapping of group to measured total. The other keywords
+work as for `waterfall`, but there is no `start`, `total_interval`, `direction`
+or `tooltip_values`.
+
+**From levels (experimental).** `coeftable.graph.DriverWaterfallGroup` works out
+the changes for each pair of periods, as `DriverWaterfall` does for one. This
+example uses `titles` and `funnel` from the
+[section above](#from-a-driver-tree-experimental):
+
+```python
+from coeftable.graph import DriverWaterfallGroup
+
+# `unpivot` turns one column per metric into one row per quarter and metric.
+levels = pl.DataFrame({
+    "quarter": ["Q1", "Q2", "Q3"],
+    "revenue": [120_000.0, 127_348.0, 133_407.0],
+    "sessions": [50_000.0, 52_000.0, 54_000.0],
+    "conversion": [0.0300, 0.0310, 0.0305],
+    "aov": [80.0, 79.0, 81.0],
+}).unpivot(index="quarter", variable_name="metric", value_name="level")
+
+card = DriverWaterfallGroup(
+    levels,
+    titles,
+    "revenue",
+    funnel,
+    pp,
+    x="quarter",
+    metric="metric",
+    value="level",
+    periods=[("Q1", "Q2"), ("Q2", "Q3")],
+    level_fmt=ct.Number(decimals=0),
+)
+html = card.as_raw_html()
+```
+
+The lines above the plot give each pair's colour, levels and percent change. In
+`series_colors`, name a pair as in `periods`: `{("Q1", "Q2"): "#9E9E9E"}`.
+
+`DriverWaterfallGroup` takes no intervals, draws, extra tooltip values or level
+axis (`units="level"`). For those, draw a separate `DriverWaterfall` card for
+each pair.
 
 ## Inspect plot values
 
@@ -993,7 +1128,8 @@ the composed HTML with `ct.interactive_html`. Existing renderers remain passive:
 `as_raw_html()`, `_repr_html_()`, `.gt()`, and standalone SVG strings do not
 execute scripts themselves.
 Inspection supports interval forest plots, sparklines and waterfalls
-(`waterfall`, the card `Waterfall` region and `DriverWaterfall`). Quantile
+(`waterfall`, `waterfall_multi`, the card regions `Waterfall` and
+`GroupedWaterfall`, `DriverWaterfall` and `DriverWaterfallGroup`). Quantile
 dotplots remain static across tables, standalone SVGs, and cards; a dotplot Forest
 rejects `tooltip` instead of silently ignoring it.
 
@@ -1038,13 +1174,14 @@ Labels default to `Value` and `x`; forest inspection uses only `value_label`.
 |---|---|
 | Table forest plot | Scalar column of the main dataframe |
 | Table sparkline | List column of the main dataframe or, with `data=`, scalar column of that dataframe |
-| `sparkline_bar`, `sparkline_multi`, `Trend`, `waterfall`, `Waterfall` | Column of the dataframe the plot is drawn from |
+| `sparkline_bar`, `sparkline_multi`, `Trend`, `waterfall`, `Waterfall`, `waterfall_multi`, `GroupedWaterfall` | Column of the dataframe the plot is drawn from |
 
 Each value stays with its row when rows are sorted. Extras never affect plot
 domains or make an otherwise blank table cell drawable.
 
 Plots given plain values instead of a dataframe reject `Tooltip.fields`, and
-`DriverWaterfall` always does. Pass `tooltip_values` beside `tooltip`, such as
+`DriverWaterfall` and `DriverWaterfallGroup` always do. Pass `tooltip_values`
+beside `tooltip` instead (grouped waterfalls do not take it), such as
 `tooltip_values=[ct.TooltipValues("Sample size", [10, 20, 30])]`:
 
 - `sparkline_bar` and `Trend` need one value per point, in the order of the points.
@@ -1056,10 +1193,11 @@ Plots given plain values instead of a dataframe reject `Tooltip.fields`, and
 `tooltip_values` beside the dataframe of a sparkline or `Trend`: name its
 columns in `Tooltip(fields=...)`.
 
-**Waterfalls.** With a dataframe that has one row per step, name extra columns
-in `Tooltip(fields=...)`, as below. With a list or `samples=`, pass
-`tooltip_values` with one value per step, in input order, or a mapping of step
-label to value. Subtotal, residual and total bars take no extras. Each value
+**Waterfalls.** With a dataframe that has one row per step (or per group and
+step), name extra columns in `Tooltip(fields=...)`, as below. For a single
+waterfall from a list or `samples=`, pass `tooltip_values` with one value per
+step, in input order, or a mapping of step label to value. Subtotal, residual
+and total bars take no extras. Each value
 stays with its step through `order="magnitude"`. A folded step's extras are not
 shown: the fold bar lists its members with their values instead. Change bars
 also show their share of the total change (omitted when the total change
@@ -1108,7 +1246,8 @@ and horizontal waterfalls).
 Forest plots expose their one interval anywhere in the data area.
 Waterfalls select the nearest bar instead: a horizontal waterfall selects
 along y (move up and down its rows), a vertical one along x. Left/Right still
-step bar by bar, in drawing order.
+step bar by bar, in drawing order. On a grouped waterfall, selecting a step lists
+every group.
 
 `Tooltip(fmt=..., x_fmt=...)` overrides observation value/interval and x
 formatters independently. Otherwise the primary plot/region formatter is used
@@ -1374,8 +1513,10 @@ experimental.
 layer: give it level series and a decomposition per parent, and it builds the
 cards, wires, and layout itself, plus three opt-in honesty checks a hand-built
 `MetricTree` graph would otherwise have to redo per node. `DriverWaterfall`
-draws one of the same decompositions as a waterfall card; see
-[From a driver tree](#from-a-driver-tree-experimental). The API is
+draws one of the same decompositions as a waterfall card, and
+`DriverWaterfallGroup` compares it between pairs of periods; see
+[From a driver tree](#from-a-driver-tree-experimental) and
+[Grouped waterfalls](#grouped-waterfalls). The API is
 experimental and may change; it is deliberately not exported from the
 top-level `coeftable` namespace yet.
 
@@ -1442,8 +1583,8 @@ html = report.as_raw_html()
 end of the sparkline. Pass one format for every card, or a mapping of node id
 to format as above. Without one, a node like `us` gets a plain number with one
 decimal, or with three significant digits when all its levels are below 1, so
-0.031 reads `0.0310`. `DriverWaterfall` takes the same mapping and uses its
-parent's format.
+0.031 reads `0.0310`. `DriverWaterfall` and `DriverWaterfallGroup` take the same
+mapping and use their parent's format.
 
 Every node id in `series` and `titles` is derived from `breakouts`: each key
 is a parent, and each `Breakout` names one decomposition of it (an `op="x"`
@@ -1473,22 +1614,68 @@ arithmetic for the gap.
 
 A child may subtract from its parent. Growth accounting —
 `DAU = retained + new + resurrected − churned`, where churn is negative —
-decomposes correctly. The credibility statistics work in log space and so
-need positive levels; a signed child simply gets no uncertainty ribbon and
-claims no direction, exactly as an injected residual does, rather than
-refusing the whole tree.
+decomposes correctly. The bands described below work in log space and so
+need positive levels; a child that reaches zero or below simply gets no ribbon
+on its sparkline and claims no direction, exactly as an injected residual does,
+rather than refusing the whole tree.
 
-Each decomposition is checked against its own arithmetic: a parent that
-should equal the sum or product of its children but falls short gets an
-injected `"Unattributed"` residual card (additive shortfalls) or a reported
-gap badge (multiplicative shortfalls, which have no subtraction fix), and a
-decomposition explaining under 80% of its parent refuses to build rather than
-render a misleading tree. Every wire's label role comes from its own child's
-noise-aware confidence interval, so a wobbly delta renders muted with a
-`· ns` marker instead of a confident color. Anti-correlated siblings (movers
-that trade off against each other week to week) surface a callout hosted on
-one of the participating children, so it stays visible only alongside that
-alternative rather than the parent, which stays visible under every switch.
+Each decomposition is checked against its own arithmetic. A `+` breakout gets
+an injected `"Unattributed"` residual card when its children's contributions
+miss the parent's change by an amount that shows under `fmt`, or when they miss
+the parent's level by more than 0.5%. A `×` breakout more than 0.5% off gets a
+gap badge instead, since it has no subtraction fix. A decomposition explaining
+under 80% of its parent refuses to build rather than render a misleading tree.
+
+Each wire's label is coloured by comparing its own child's change across the
+window with how far that child's usual movement could have carried it. That
+range is the band around the change. If the band includes no change, the label
+is muted and ends in `· ns`; otherwise it is coloured according to `direction`.
+With `direction="neutral"` a label that has a band always gets the neutral
+colour.
+
+The band starts from how much the child usually moves from one period to the
+next. It then checks whether the child bounces around a level, with ups followed
+by downs, or drifts, with each change building on the last. The more it drifts,
+the more the band widens as the window gets longer. A few periods are not enough
+to tell the two apart, so the band is cautious and assumes drift: with 3 or 4
+periods most labels are muted, unless the child moves very steadily, as most do
+in the example above.
+
+A jump that stands clearly apart from the child's other changes does not count
+as usual movement, so a launch that lifts a steady metric shows. A metric that
+switches levels a few times is usually coloured when it ends on a different
+level from where it started. When it switches often, the switches count as usual
+movement and it is muted.
+
+Finding a jump takes some history to compare with. With 4 periods or fewer, a
+single jump is muted. With fewer than about 13, a change that builds up over two
+or three periods is usually muted too.
+
+This band is a rule of thumb, not a confidence interval or a statistical test.
+It makes no allowance for seasonality. A gradual seasonal swing usually widens
+the band, but a sudden one, such as a December peak or a weekend dip, can be
+coloured as a change. So start and end the window at comparable points, such as
+the same weekday or month. To compare with the same week a year earlier, use a
+[`DriverWaterfall`](#from-a-driver-tree-experimental) of just those two periods.
+It has no usual movement to compare with, so its colours only show which way
+each part moved. In a metric that drifts, a real change is often muted over a
+long window, because drift alone could have moved it as far. So:
+
+- **A muted label** means the change does not stand out from the child's usual
+  movement, or that no band could be calculated. It does not mean that nothing
+  changed or that the child did not matter.
+- **A coloured label** means the change does stand out. It does not mean that
+  the change is proven to be real, or say what caused it.
+
+The ribbon on each sparkline comes from the same period-to-period changes. It is
+also a rough guide, and it does not check for drift.
+
+Siblings that are not muted get a trade-off callout when they move against each
+other from period to period: the correlation between their changes is below
+−0.5. That is also a rule of thumb. The callout sits on one of the participating children, so it
+stays visible only alongside that alternative rather than the parent, which
+stays visible under every switch.
+
 The root card renders no text of its own; pass `caption=` to add one. It
 wraps to fit the card using an estimated character width, growing across
 as many lines as that estimate needs. Runs of whitespace collapse to a
@@ -1558,10 +1745,10 @@ same way they do for a plain `Graph`.
 
 ### Levels from a dataframe
 
-`DriverTree` and `DriverWaterfall` read one row per period and metric. `x`,
-`metric` and `value` name the columns of periods, node ids and levels. Each
-metric in the breakouts needs exactly one value per period; rows of other
-metrics are ignored. The period column decides the order:
+`DriverTree`, `DriverWaterfall` and `DriverWaterfallGroup` read one row per
+period and metric. `x`, `metric` and `value` name the columns of periods, node
+ids and levels. Each metric in the breakouts needs exactly one value per period;
+rows of other metrics are ignored. The period column decides the order:
 
 | Period column | Order |
 |---|---|
@@ -1588,8 +1775,8 @@ reveal a period that is missing for every metric.
 To pass plain numbers instead, make `series` a mapping of node id to levels,
 such as `{"revenue": [1000.0, 1071.0, 1144.0], ...}`, set `x` to evenly spaced
 coordinates such as `[0, 1, 2]`, and leave out `metric` and `value`.
-`DriverWaterfall` needs at least two periods and `DriverTree` three, in either
-form.
+`DriverWaterfall` needs at least two periods, and `DriverTree` and
+`DriverWaterfallGroup` three, in either form.
 
 ## Staged event flows (experimental)
 

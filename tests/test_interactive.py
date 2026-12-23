@@ -1,10 +1,21 @@
+from datetime import date
 from html.parser import HTMLParser
 
 import pytest
 
-from coeftable import Tooltip, TooltipValues, interactive_html
+from coeftable import Number, Tooltip, TooltipValues, interactive_html
 from coeftable.errors import SpecError
-from coeftable.plots import Step, Trace, forest_bar, sparkline_bar, sparkline_multi, waterfall
+from coeftable.graph.timeline import TimelineEvent, timeline_strip
+from coeftable.plots import (
+    Step,
+    Trace,
+    forest_axis,
+    forest_bar,
+    sparkline_bar,
+    sparkline_multi,
+    waterfall,
+    waterfall_multi,
+)
 from coeftable.theme import DEFAULT
 
 
@@ -151,6 +162,71 @@ def test_union_selection_ties_gaps_duplicates_and_keyboard(page):
     accessibility.detach()
     page.keyboard.press("Escape")
     assert page.locator(".ct-tooltip-panel").is_hidden()
+
+
+@pytest.mark.integration
+def test_plot_with_its_own_axis_and_legend_selects_the_hovered_date(page):
+    months = [date(2026, month, 1) for month in (1, 2, 3)]
+    none = [None] * 3
+    plot = sparkline_multi(
+        [
+            Trace(months, [1, 2, 3], none, none, "#123456", False, "Control"),
+            Trace(months, [2, 3, 4], none, none, "#567890", False, "One-page checkout"),
+            Trace(months, [3, 4, 5], none, none, "#987654", False, "Two-page checkout"),
+        ],
+        height=60,
+        show_axis=True,
+        tooltip=Tooltip(),
+    )
+    page.set_content(interactive_html(plot))
+    line = page.locator("polyline").first.bounding_box()
+    # Just right of the middle of January and February, between the lines and the axis.
+    page.mouse.move(line["x"] + line["width"] * 0.3, line["y"] + line["height"])
+    text = _text(page)
+    assert "2026-02-01" in text and "One-page checkout" in text and "3.00" in text
+    guide = page.locator(".ct-tooltip-guide").bounding_box()
+    canvas = page.locator("svg").bounding_box()
+    ticks = page.locator("svg text", has_text="Feb").bounding_box()
+    for name in ("Control", "One-page checkout", "Two-page checkout"):
+        box = page.locator("svg text", has_text=name).bounding_box()
+        assert canvas["x"] <= box["x"]
+        assert box["x"] + box["width"] <= canvas["x"] + canvas["width"]
+        assert canvas["y"] <= box["y"]
+        assert box["y"] + box["height"] <= guide["y"]
+    assert guide["y"] + guide["height"] <= ticks["y"]
+    assert abs(guide["x"] - line["x"] - line["width"] * 31 / 59) < 1.5
+
+
+@pytest.mark.integration
+def test_lines_outside_their_range_stay_in_the_plot_after_a_hidden_copy(page):
+    none = [None] * 3
+    plot = sparkline_multi(
+        [
+            Trace([0, 1, 2], [1, 9, 1], none, none, "#123456", False, "Control"),
+            Trace([0, 1, 2], [2, -9, 2], none, none, "#567890", False, "Variant"),
+        ],
+        domain=(0, 3),
+        height=60,
+        show_axis=True,
+    )
+    page.set_content(
+        "<style>svg{overflow:visible}</style>"
+        f'<div style="display:none">{plot}</div><div id="shown">{plot}</div>'
+    )
+    # Whether a line is drawn at any pixel of the plot, and at any pixel around it.
+    drawn = page.locator("#shown > svg").evaluate("""svg => {
+        const box = svg.getBoundingClientRect(), top = -svg.viewBox.baseVal.y;
+        const found = {plot: false, around: false};
+        for (let y = 0.5; y < box.height; y++) {
+            for (let x = 0.5; x < box.width; x++) {
+                const line = document.elementsFromPoint(box.x + x, box.y + y)
+                    .some(element => element.matches("polyline"));
+                if (line) found[y > top && y < top + 60 ? "plot" : "around"] = true;
+            }
+        }
+        return found;
+    }""")
+    assert drawn == {"plot": True, "around": False}
 
 
 @pytest.mark.integration
@@ -582,3 +658,117 @@ def test_waterfall_selection_along_each_axis(page, orientation):
     assert heading.inner_text() == "Conversion rate"
     page.keyboard.press("End")
     assert heading.inner_text() == "Total change"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_grouped_waterfall_step_lists_every_group(page, orientation):
+    svg = waterfall_multi(
+        {
+            "Q1 to Q2": [Step("Traffic", 5.2), Step("Returns", -1.6)],
+            "Q2 to Q3": [Step("Returns", 0.7), Step("Traffic", 2.4)],
+        },
+        orientation=orientation,
+        tooltip=Tooltip(),
+    )
+    page.set_content(interactive_html(svg))
+    # The centre of the plot is on the second of its three rows or columns.
+    page.locator(".ct-tooltip-target").hover()
+    text = _text(page)
+    assert text.startswith("Returns\n")
+    assert "Q1 to Q2\nValue: -1.60" in text and "Q2 to Q3\nValue: +0.70" in text
+
+
+@pytest.mark.integration
+def test_text_with_wide_characters_is_neither_cut_off_nor_on_other_text(page):
+    percent = Number(decimals=0, suffix="%")
+    millions = Number(decimals=0, prefix="$", suffix="M")
+    plots = [
+        sparkline_bar([0, 1, 2], [0, 50, 100], fmt=fmt, show_y_axis=True, show_axis=True)
+        for fmt in (
+            percent,
+            millions,
+            lambda value: f"{4000 * value:.0f}",
+            lambda value: f"{value:.0f} WAU",
+            lambda value: f"{value:,.0f}\u5186",
+        )
+    ]
+    names = ("NORTHERN WAREHOUSE", "WOMENSWEAR", "\u7d50\u5e33\u9801\u9762", "M" * 40)
+    plots.append(
+        sparkline_multi(
+            [
+                Trace([0, 1], [1, 2], [None] * 2, [None] * 2, "#123456", False, name)
+                for name in names
+            ],
+            show_axis=True,
+            show_endpoint=False,
+        )
+    )
+    plots.extend(
+        forest_axis(domain=domain, ref=0, fmt=fmt, theme=DEFAULT, width=width)
+        for domain, fmt, width in (
+            ((20, 85), percent, 76),
+            ((0, 12000), lambda value: f"{value:,.0f} WAU", 180),
+        )
+    )
+    steps = [Step("NORTHERN WAREHOUSE", 80), Step("WOMENSWEAR", 60), Step("10% OFF @ MMA", -40)]
+    groups = {"WOMEN MMXXVI": steps, "MEN MMXXVI": steps, "KIDS WOMENSWEAR": steps}
+    for orientation in ("horizontal", "vertical"):
+        plots.append(waterfall(steps, orientation=orientation, fmt=percent, width=260))
+        plots.append(waterfall_multi(groups, orientation=orientation, fmt=percent, width=540))
+    events = [
+        TimelineEvent(at=at, label=label, color="#c33", affects=("a",))
+        for at, label in ((0.5, "MMA @ HOME"), (5, "WOMENSWEAR SUMMER PROMO"))
+    ]
+    plots.extend(
+        timeline_strip(
+            events,
+            x_domain=(0, 10),
+            width=width,
+            theme=DEFAULT,
+            title="WOMENSWEAR @ HOME",
+            period_label=lambda index: f"MMW {index:.0f}",
+        ).svg
+        for width in (120, 420)
+    )
+    # The first and last of these share a row and only just fit.
+    events = [
+        TimelineEvent(at=at, label=label, color="#c33", affects=("a",))
+        for at, label in ((1, "PRICE ROLLOUT"), (5, "WOMENS PROMO"), (9, "EMEA LAUNCH"))
+    ]
+    plots.append(
+        timeline_strip(
+            events,
+            x_domain=(0, 11),
+            width=280,
+            theme=DEFAULT,
+            period_label=lambda index: f"WK {index:.0f}",
+        ).svg
+    )
+    # The fonts are named because a wider one, such as DejaVu Sans, may be the default.
+    fonts = (
+        "-apple-system, BlinkMacSystemFont, Arial, 'Liberation Sans'",
+        "Arial, 'Liberation Sans'",
+    )
+    for font in fonts:
+        page.set_content(f'<div style="font-family:{font}">{"".join(plots)}</div>')
+        faults = page.locator("svg").evaluate_all(
+            """plots => plots.flatMap(svg => {
+                const slight = 1, canvas = svg.viewBox.baseVal.width, faults = [];
+                const texts = [...svg.querySelectorAll('text')].map(text => {
+                    const box = text.getBBox(), shift = text.getCTM(), left = box.x + shift.e;
+                    const y = +text.getAttribute('y') + shift.f, size = box.height;
+                    return {left, right: left + box.width, y, size, name: text.textContent};
+                });
+                texts.forEach((a, index) => {
+                    if (a.left < -slight || a.right > canvas + slight) faults.push(a.name);
+                    for (const b of texts.slice(index + 1)) {
+                        const overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                        if (overlap > slight && Math.abs(a.y - b.y) < a.size / 2)
+                            faults.push(`${a.name} / ${b.name}`);
+                    }
+                });
+                return faults;
+            })"""
+        )
+        assert faults == []
