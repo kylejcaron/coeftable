@@ -13,6 +13,7 @@ import polars as pl
 import pyarrow as pa
 import pytest
 
+from coeftable._svg_layout import _text_width
 from coeftable.cards import Badge, Card, GroupedWaterfall
 from coeftable.cards.adornments import CaptionRow, InlineSvg
 from coeftable.cards.chrome import DEFAULT_CHROME
@@ -334,13 +335,32 @@ def test_marks_stand_out_from_any_bar_and_line(orientation):
         }
 
 
-def test_legend_shows_long_names_in_full():
+@pytest.mark.parametrize("change", [str, str.upper])
+def test_legend_shows_long_names_in_full(change):
     names = [
-        f"{season} campaign against the {season} before it" for season in ("Spring", "Autumn")
+        change(f"{season} campaign against the {season} before it")
+        for season in ("Spring", "Autumn")
     ]
     svg = waterfall_multi(dict(zip(names, GROUPS.values(), strict=True)), width=230)
     shown = " ".join(_texts(svg))
     assert all(name in shown for name in names)
+    lines = [text for text in _texts(svg) if any(text in name for name in names)]
+    # Each line starts 13 px in, after the swatch.
+    assert max(13 + _text_width(line, 11) for line in lines) <= 230
+
+
+def test_legend_moves_a_wide_name_that_would_pass_the_edge_to_the_next_row():
+    # In the macOS system font at 11px a W is 10.7 px wide and an M 9.7 px.
+    names = {"W" * 7: 7 * 10.7, "M" * 8: 8 * 9.7}
+    svg = waterfall_multi(dict(zip(names, GROUPS.values(), strict=True)), width=175)
+    root = ET.fromstring(svg)  # noqa: S314 - generated SVG
+    ends = [
+        float(el.attrib["x"]) + names[el.text]
+        for el in root.iter()
+        if el.tag.endswith("}text") and el.text in names
+    ]
+    assert len(ends) == 2
+    assert max(ends) <= 175
 
 
 @pytest.mark.parametrize("orientation", ["horizontal", "vertical"])

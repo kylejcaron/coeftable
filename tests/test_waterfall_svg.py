@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from coeftable import Tooltip, TooltipValues
-from coeftable._waterfall_svg import _text_width
+from coeftable._svg_layout import _text_width
 from coeftable.errors import SpecError
 from coeftable.format import Number
 from coeftable.plots import Level, Step, Subtotal, waterfall
@@ -220,6 +220,79 @@ def test_vertical_refuses_values_wider_than_columns():
         _bridge(orientation="vertical", width=256)
     texts = _texts(_root(_bridge(orientation="vertical", width=560)))
     assert {"+$84,250", "-$31,480", "$1,252,770", "+$3,819", "$1,278,900"} <= set(texts)
+
+
+@pytest.mark.parametrize(
+    ("values", "suffix", "width", "total"),
+    [
+        ((80, 60, -40, 88), "%", 217, "+188%"),
+        ((45, -20), " WAU", 196, "+25 WAU"),
+        ((8, 6, -4, 888), "\u5186", 243, "+898\u5186"),
+    ],
+)
+def test_vertical_draws_wide_values_that_do_not_overlap(values, suffix, width, total):
+    steps = [Step(f"Step {index}", value) for index, value in enumerate(values)]
+    fmt = Number(decimals=0, suffix=suffix)
+    assert total in _texts(_root(waterfall(steps, fmt=fmt, orientation="vertical", width=width)))
+
+
+@pytest.mark.parametrize("width", [300, 330, 360, 430])
+def test_vertical_labels_do_not_cross_the_rule_before_the_total(width):
+    names, total = ("Traffic", "Returns", "MOBILE WOMENSWEAR"), "MMMM WHOLESALE"
+    steps = [Step(name, 10) for name in names]
+    root = _root(waterfall(steps, total_label=total, orientation="vertical", width=width))
+    rule = max(
+        float(el.attrib["x1"])
+        for el in root.iter()
+        if el.get("stroke") == DEFAULT.rule and el.get("x1") == el.get("x2")
+    )
+    before, after = (
+        (float(el.attrib["x"]), _text_width("".join(el.itertext()), 11.0))
+        for start in ("MO", "MM")
+        for el in root.iter()
+        if el.tag.endswith("}text") and "".join(el.itertext()).startswith(start)
+    )
+    assert before[0] + before[1] / 2 <= rule + 0.5
+    assert after[0] - after[1] / 2 >= rule - 0.5
+
+
+def test_vertical_keeps_a_wide_total_inside_the_canvas():
+    # At 11px in the macOS system font the bold "+889\u4e07\u5186" is 51 px wide.
+    steps = [Step("Traffic", 888), Step("Price", 1)]
+    fmt = Number(decimals=0, suffix="\u4e07\u5186")
+    root = _root(waterfall(steps, fmt=fmt, orientation="vertical", width=176))
+    (total,) = [el for el in root.iter() if el.text == "+889\u4e07\u5186"]
+    assert float(total.attrib["x"]) + 51 / 2 <= 176.7
+
+
+def test_vertical_refuses_wide_values_that_would_overlap():
+    # Each column is 39 px wide, and "+888%" and the bold "+898%" about 41 px.
+    steps = [Step(f"Step {index}", value) for index, value in enumerate((8, 6, -4, 888))]
+    fmt = Number(decimals=0, suffix="%")
+    with pytest.raises(SpecError, match=r"width \(230\) is too narrow .*'\+888%' and '\+898%'"):
+        waterfall(steps, fmt=fmt, orientation="vertical", width=230)
+
+
+def test_horizontal_text_columns_stop_before_the_bars():
+    # In the macOS system font at 11px a W is 10.7 px wide, and "+140 WWWWWW" 93 px.
+    steps = [Step("W" * 12, 80), Step("Price", 60)]
+    root = _root(waterfall(steps, fmt=lambda value: f"{value:.0f} WWWWWW", width=560))
+    (axis,) = _classed(root, "ct-wf-axis")
+    assert float(axis.attrib["x1"]) >= 12 * 10.7
+    assert float(axis.attrib["x2"]) <= 560 - 93
+
+
+def test_vertical_wide_text_stays_on_the_canvas_and_apart():
+    # In the macOS system font "200 WW" is 37.8 px wide at 9px, an M 9.7 px at 11px and an
+    # ellipsis 8.9 px.
+    steps = [Step("M" * 12, 90), Step("M" * 11, 80), Step("Price", 20)]
+    svg = waterfall(steps, fmt=lambda v: f"{v:.0f} WW", orientation="vertical", width=400)
+    root = _root(svg)
+    ticks = {"".join(el.itertext()): float(el.attrib["x"]) for el in _tick_labels(root)}
+    assert ticks["200 WW"] >= 37.5
+    names = [el for el in root.iter() if (el.text or "").startswith("MM")]
+    (a, b), widths = names, [9.7 * (len(el.text or "") - 1) + 8.9 for el in names]
+    assert float(b.attrib["x"]) - float(a.attrib["x"]) >= sum(widths) / 2 - 1
 
 
 def test_vertical_tick_labels_stay_whole():

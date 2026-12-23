@@ -16,6 +16,15 @@ from narwhals.typing import IntoDataFrame
 from coeftable._columns import _period_texts
 from coeftable._long_frame import grouped_step_inputs
 from coeftable._ranges import series_color
+from coeftable._svg_layout import (
+    _LEGEND_GAP,
+    _LEGEND_SPARE,
+    _axis_projector,
+    _clip_label,
+    _legend_places,
+    _mean_width,
+    _text_width,
+)
 from coeftable._waterfall_svg import (
     _AXIS_HEIGHT,
     _BAR_THICKNESS,
@@ -23,20 +32,27 @@ from coeftable._waterfall_svg import (
     _CLIP_MARGIN,
     _CLOSING_KINDS,
     _COLUMN_GAP,
+    _COLUMN_REACH,
     _FIT_SLACK,
     _FOOTNOTE_HEIGHT,
     _INSET,
+    _LABEL_FONT,
     _MIN_PLOT_SPAN,
+    _VALUE_GAP,
     _VALUE_HEADROOM,
     _VERTICAL_LABEL_BAND,
     _VERTICAL_PLOT_HEIGHT,
     Orientation,
     _bottom_axis,
     _check_frame,
+    _check_values,
     _check_width,
     _clamp,
     _clipped_sides,
     _column_bar,
+    _column_labels,
+    _column_value,
+    _ColumnText,
     _connector,
     _Drawing,
     _fit,
@@ -45,17 +61,16 @@ from coeftable._waterfall_svg import (
     _label_style,
     _left_axis,
     _line,
-    _projector,
     _reach,
     _row_bar,
     _side_columns,
     _step_count,
     _text,
-    _text_width,
     _tooltip_points,
     _undecided,
     _value_text,
     _whisker,
+    _wide_gutter,
 )
 from coeftable.errors import SpecError
 from coeftable.format import Format, Number
@@ -105,7 +120,6 @@ _LEGEND_ROW = 16
 _LEGEND_PAD = 8
 _LEGEND_SWATCH = 9
 _LEGEND_TEXT = 13
-_LEGEND_GAP = 14
 
 # Hues, in degrees, that the default group colours leave out.
 _RED = (20.0, 340.0)
@@ -150,23 +164,30 @@ class _Legend(NamedTuple):
     beside: bool
 
 
+def _legend_lines(name: str, room: float) -> list[str]:
+    """Break `name` into lines that fit `room`, or keep it whole when it fits."""
+    lines, budget = [name], int(room / _text_width("x", _LABEL_FONT))
+    while budget > 0 and any(_clip_label(line, room, _LABEL_FONT) != line for line in lines):
+        # A line of wide letters holds fewer than `budget` of them.
+        lines, budget = textwrap.wrap(name, budget), budget - 1
+    return lines
+
+
 def _legend_rows(names: Sequence[str], width: int, left: float) -> _Legend:
     """Place every name in full, on more rows as needed; `left` is the plot's left edge."""
-    sizes = [_LEGEND_TEXT + _text_width(name) for name in names]
-    budget = max(int((width - _LEGEND_TEXT) / _text_width("x")), 1)
-    chips: list[tuple[int, float, list[str]]] = []
-    row, x = 0, 0.0
-    for name, size in zip(names, sizes, strict=True):
-        lines = [name] if len(name) <= budget else textwrap.wrap(name, budget)
-        if x and x + size > width:
-            row, x = row + 1, 0.0
-        chips.append((row, x, lines))
-        if len(lines) > 1:
-            row, x = row + len(lines), 0.0
-        else:
-            x += size + _LEGEND_GAP
+    sizes = [_LEGEND_TEXT + _text_width(name, _LABEL_FONT) for name in names]
+    # A name with wide characters may use some of the gap to the next one.
+    taken = [_LEGEND_TEXT + _text_width(name, _LABEL_FONT, gap=_LEGEND_SPARE) for name in names]
+    texts = [_legend_lines(name, width - _LEGEND_TEXT) for name in names]
+    entries = [
+        (size, take + _LEGEND_GAP, len(lines))
+        for size, take, lines in zip(sizes, taken, texts, strict=True)
+    ]
+    places = _legend_places(entries, left=0.0, right=width)
+    chips = [(row, x, lines) for (row, x), lines in zip(places, texts, strict=True)]
     last, _, lines = chips[-1]
-    beside = sum(sizes) + _LEGEND_GAP * (len(sizes) - 1) <= width - left
+    needed = sum([*taken[:-1], sizes[-1]]) + _LEGEND_GAP * (len(names) - 1)
+    beside = needed <= width - left
     return _Legend((last + len(lines)) * _LEGEND_ROW + _LEGEND_PAD, chips, beside)
 
 
@@ -310,7 +331,7 @@ def _grouped_rows(
                 f"{groups} groups need at least {_MIN_SLOT:g} px each"
             )
     thickness = int(slot) - _BAR_GAP
-    project = _projector(domain, left, right)
+    project = _axis_projector(domain, left, right)
     bottom = top + count * pitch
     centres = [top + (index + 0.5) * pitch for index in range(count)]
     offsets = [(group - (groups - 1) / 2) * slot for group in range(groups)]
@@ -353,7 +374,7 @@ def _grouped_rows(
             )
         named = next(bar for bar in row.bars if bar is not None)
         label_color, style = _label_style(named, theme)
-        text = _fit(label, label_col - _COLUMN_GAP)
+        text = _fit(label, label_col - _COLUMN_GAP, gap=_COLUMN_REACH)
         parts.append(_text(0, centre + 4, text, label_color, style=style))
     parts += _bottom_axis(domain, left, right, bottom + 2, fmt=fmt, theme=theme, width=width)
     parts.append(_footnote(layout.ci_label, theme, width, height))
@@ -391,7 +412,7 @@ def _grouped_columns(
             f"at least {_MIN_PLOT_SPAN} are needed"
         )
     needed = max(
-        _text_width(_value_text(bar, fmt, level=False, room=0.0), _COLUMN_FONT) for bar in bars
+        _mean_width(_value_text(bar, fmt, level=False, room=0.0), _COLUMN_FONT) for bar in bars
     )
 
     def slot_width(gutter: float) -> float:
@@ -413,8 +434,11 @@ def _grouped_columns(
             f"columns of {groups} groups, {max(value_room, 0):.0f} px each; "
             'use orientation="horizontal"'
         )
+    gutter = _wide_gutter(ticks)
+    column, slot = (width - gutter - 2) / count, slot_width(gutter)
+    value_room = slot - _BAR_GAP
     thickness = max(int(value_room), 1)
-    project = _projector(domain, bottom, top)
+    project = _axis_projector(domain, bottom, top)
     centres = [gutter + (index + 0.5) * column for index in range(count)]
     offsets = [(group - (groups - 1) / 2) * slot for group in range(groups)]
 
@@ -436,7 +460,11 @@ def _grouped_columns(
         start = centres[row] + offset + thickness / 2
         end = centres[following] + offset - thickness / 2
         parts.append(_connector(start, y, end, y, colors[group], _CONNECTOR_OPACITY))
-    for row, centre in zip(rows, centres, strict=True):
+    named = [next(bar for bar in row.bars if bar is not None) for row in rows]
+    labels = [row.label for row in rows]
+    labels = _column_labels(named, centres, labels, column - _VALUE_GAP, width)
+    values: list[_ColumnText] = []
+    for row, centre, label, first in zip(rows, centres, labels, named, strict=True):
         for bar, offset, color in zip(row.bars, offsets, colors, strict=True):
             if bar is None:
                 continue
@@ -462,29 +490,27 @@ def _grouped_columns(
                 )
             reach = _reach(bar)[1]
             above = _CLIP_MARGIN if reach > domain[1] else 0
+            value_y = project(_clamp(reach, domain)) - above - 4
+            text = _value_text(bar, fmt, level=False, room=value_room, font=_COLUMN_FONT)
+            closing = bar.kind in _CLOSING_KINDS
+            value = _column_value(x, value_y, text, _COLUMN_FONT, width, bold=closing)
+            values.append(value)
             parts.append(
                 _text(
-                    x,
-                    project(_clamp(reach, domain)) - above - 4,
-                    _value_text(bar, fmt, level=False, room=value_room, font=_COLUMN_FONT),
+                    value.x,
+                    value_y,
+                    text,
                     _value_color(bar, theme),
                     anchor="middle",
                     size=_COLUMN_FONT,
                     style=_weight(bar) + outline,
                 )
             )
-        named = next(bar for bar in row.bars if bar is not None)
-        label_color, style = _label_style(named, theme)
+        label_color, style = _label_style(first, theme)
         parts.append(
-            _text(
-                centre,
-                plot_bottom + 16,
-                _fit(row.label, column - 4),
-                label_color,
-                anchor="middle",
-                style=style,
-            )
+            _text(centre, plot_bottom + 16, label, label_color, anchor="middle", style=style)
         )
+    _check_values(values, _COLUMN_FONT, width)
     parts.append(_footnote(layout.ci_label, theme, width, height))
     rect = {
         "left": gutter,

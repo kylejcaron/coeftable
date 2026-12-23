@@ -29,6 +29,7 @@ from typing import Any, cast
 from narwhals.typing import IntoDataFrame
 
 from coeftable._long_frame import level_inputs
+from coeftable._svg_layout import _clip_label
 from coeftable.cards import (
     DEFAULT_CHROME,
     Adornment,
@@ -84,7 +85,6 @@ from coeftable.graph.timeline import (
     timeline_strip,
 )
 from coeftable.graph.topology import check_acyclic, is_acyclic
-from coeftable.svg import _clip_label
 from coeftable.theme import DEFAULT, Direction, Role, Theme, role_for
 from coeftable.waterfall import _residual_shows
 

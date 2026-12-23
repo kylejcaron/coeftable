@@ -3,11 +3,13 @@ from html.parser import HTMLParser
 
 import pytest
 
-from coeftable import Tooltip, TooltipValues, interactive_html
+from coeftable import Number, Tooltip, TooltipValues, interactive_html
 from coeftable.errors import SpecError
+from coeftable.graph.timeline import TimelineEvent, timeline_strip
 from coeftable.plots import (
     Step,
     Trace,
+    forest_axis,
     forest_bar,
     sparkline_bar,
     sparkline_multi,
@@ -675,3 +677,98 @@ def test_grouped_waterfall_step_lists_every_group(page, orientation):
     text = _text(page)
     assert text.startswith("Returns\n")
     assert "Q1 to Q2\nValue: -1.60" in text and "Q2 to Q3\nValue: +0.70" in text
+
+
+@pytest.mark.integration
+def test_text_with_wide_characters_is_neither_cut_off_nor_on_other_text(page):
+    percent = Number(decimals=0, suffix="%")
+    millions = Number(decimals=0, prefix="$", suffix="M")
+    plots = [
+        sparkline_bar([0, 1, 2], [0, 50, 100], fmt=fmt, show_y_axis=True, show_axis=True)
+        for fmt in (
+            percent,
+            millions,
+            lambda value: f"{4000 * value:.0f}",
+            lambda value: f"{value:.0f} WAU",
+            lambda value: f"{value:,.0f}\u5186",
+        )
+    ]
+    names = ("NORTHERN WAREHOUSE", "WOMENSWEAR", "\u7d50\u5e33\u9801\u9762", "M" * 40)
+    plots.append(
+        sparkline_multi(
+            [
+                Trace([0, 1], [1, 2], [None] * 2, [None] * 2, "#123456", False, name)
+                for name in names
+            ],
+            show_axis=True,
+            show_endpoint=False,
+        )
+    )
+    plots.extend(
+        forest_axis(domain=domain, ref=0, fmt=fmt, theme=DEFAULT, width=width)
+        for domain, fmt, width in (
+            ((20, 85), percent, 76),
+            ((0, 12000), lambda value: f"{value:,.0f} WAU", 180),
+        )
+    )
+    steps = [Step("NORTHERN WAREHOUSE", 80), Step("WOMENSWEAR", 60), Step("10% OFF @ MMA", -40)]
+    groups = {"WOMEN MMXXVI": steps, "MEN MMXXVI": steps, "KIDS WOMENSWEAR": steps}
+    for orientation in ("horizontal", "vertical"):
+        plots.append(waterfall(steps, orientation=orientation, fmt=percent, width=260))
+        plots.append(waterfall_multi(groups, orientation=orientation, fmt=percent, width=540))
+    events = [
+        TimelineEvent(at=at, label=label, color="#c33", affects=("a",))
+        for at, label in ((0.5, "MMA @ HOME"), (5, "WOMENSWEAR SUMMER PROMO"))
+    ]
+    plots.extend(
+        timeline_strip(
+            events,
+            x_domain=(0, 10),
+            width=width,
+            theme=DEFAULT,
+            title="WOMENSWEAR @ HOME",
+            period_label=lambda index: f"MMW {index:.0f}",
+        ).svg
+        for width in (120, 420)
+    )
+    # The first and last of these share a row and only just fit.
+    events = [
+        TimelineEvent(at=at, label=label, color="#c33", affects=("a",))
+        for at, label in ((1, "PRICE ROLLOUT"), (5, "WOMENS PROMO"), (9, "EMEA LAUNCH"))
+    ]
+    plots.append(
+        timeline_strip(
+            events,
+            x_domain=(0, 11),
+            width=280,
+            theme=DEFAULT,
+            period_label=lambda index: f"WK {index:.0f}",
+        ).svg
+    )
+    # The fonts are named because a wider one, such as DejaVu Sans, may be the default.
+    fonts = (
+        "-apple-system, BlinkMacSystemFont, Arial, 'Liberation Sans'",
+        "Arial, 'Liberation Sans'",
+    )
+    for font in fonts:
+        page.set_content(f'<div style="font-family:{font}">{"".join(plots)}</div>')
+        faults = page.locator("svg").evaluate_all(
+            """plots => plots.flatMap(svg => {
+                const slight = 1, canvas = svg.viewBox.baseVal.width, faults = [];
+                const texts = [...svg.querySelectorAll('text')].map(text => {
+                    const box = text.getBBox(), shift = text.getCTM(), left = box.x + shift.e;
+                    const y = +text.getAttribute('y') + shift.f, size = box.height;
+                    return {left, right: left + box.width, y, size, name: text.textContent};
+                });
+                texts.forEach((a, index) => {
+                    if (a.left < -slight || a.right > canvas + slight) faults.push(a.name);
+                    for (const b of texts.slice(index + 1)) {
+                        const overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                        if (overlap > slight && Math.abs(a.y - b.y) < a.size / 2)
+                            faults.push(`${a.name} / ${b.name}`);
+                    }
+                });
+                return faults;
+            })"""
+        )
+        assert faults == []
