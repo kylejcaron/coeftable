@@ -1,3 +1,44 @@
+<a id="v0.16.0"></a>
+# [v0.16.0](https://github.com/kylejcaron/coeftable/releases/tag/v0.16.0) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.16.0 -->
+
+## Upgrading from v0.15.0
+
+Code written for v0.15.0 should keep working, but some reports will look different:
+
+- **Driver trees are greyer.** A part is now coloured only when its change stands out from its usual drift, so some real but small or gradual changes also turn grey. This matters most over long windows and with 3 or 4 periods. The numbers don't change. ([#84](https://github.com/kylejcaron/coeftable/issues/84))
+- **Driver trees can gain an "Unattributed" card** when the parts don't quite add up to the total, usually because they were rounded. ([#81](https://github.com/kylejcaron/coeftable/issues/81))
+- **`level_fmt` on driver trees now also formats the large number on each card.** Text longer than about 23 characters raises an error, because it can't fit. ([#77](https://github.com/kylejcaron/coeftable/issues/77))
+- **A typo in a marker's `layer`, `axis` or `dash` now raises an error.** Before, the marker silently went missing. ([#81](https://github.com/kylejcaron/coeftable/issues/81))
+- **Plots with `%`, capitals, or Chinese, Japanese or Korean text can shift by a few pixels**, and legends show long names in full when they fit. ([#82](https://github.com/kylejcaron/coeftable/issues/82), [#85](https://github.com/kylejcaron/coeftable/issues/85))
+- **great_tables 2 is not allowed yet.** Versions from 0.22 up to 2 are supported. ([#80](https://github.com/kylejcaron/coeftable/issues/80))
+
+## What's Changed
+### New Features
+* feat: add waterfall plots by [@kylejcaron](https://github.com/kylejcaron) in [#74](https://github.com/kylejcaron/coeftable/pull/74)
+* feat: draw waterfalls and driver trees from dataframes by [@kylejcaron](https://github.com/kylejcaron) in [#76](https://github.com/kylejcaron/coeftable/pull/76)
+* feat: match waterfall tooltip values by name by [@kylejcaron](https://github.com/kylejcaron) in [#78](https://github.com/kylejcaron/coeftable/pull/78)
+* feat: draw trends and sparklines from dataframes and dates by [@kylejcaron](https://github.com/kylejcaron) in [#79](https://github.com/kylejcaron/coeftable/pull/79)
+* feat: let standalone sparklines draw their own axis and legend by [@kylejcaron](https://github.com/kylejcaron) in [#82](https://github.com/kylejcaron/coeftable/pull/82)
+* feat: compare several waterfalls on one axis by [@kylejcaron](https://github.com/kylejcaron) in [#83](https://github.com/kylejcaron/coeftable/pull/83)
+### Bug Fixes
+* fix: show small levels and per-metric formats on driver-tree cards by [@kylejcaron](https://github.com/kylejcaron) in [#77](https://github.com/kylejcaron/coeftable/pull/77)
+* fix: show small driver-tree gaps, refuse marker typos, and other small fixes by [@kylejcaron](https://github.com/kylejcaron) in [#81](https://github.com/kylejcaron/coeftable/pull/81)
+* fix: stop driver trees colouring drift as a change by [@kylejcaron](https://github.com/kylejcaron) in [#84](https://github.com/kylejcaron/coeftable/pull/84)
+* fix: stop wide labels from being cut off or overlapping in plots by [@kylejcaron](https://github.com/kylejcaron) in [#85](https://github.com/kylejcaron/coeftable/pull/85)
+### Maintenance
+* Update changelog for v0.15.0 by [@github-actions](https://github.com/github-actions)[bot] in [#72](https://github.com/kylejcaron/coeftable/pull/72)
+* ci: install locked dependencies in test sessions by [@kylejcaron](https://github.com/kylejcaron) in [#75](https://github.com/kylejcaron/coeftable/pull/75)
+* build: test against current great-tables and ty, and tighten CI by [@kylejcaron](https://github.com/kylejcaron) in [#80](https://github.com/kylejcaron/coeftable/pull/80)
+
+
+**Full Changelog**: https://github.com/kylejcaron/coeftable/compare/v0.15.0...v0.16.0
+
+
+[Changes][v0.16.0]
+
+
 <a id="v0.15.0"></a>
 # [v0.15.0](https://github.com/kylejcaron/coeftable/releases/tag/v0.15.0) - 2026-11-17
 
@@ -336,6 +377,7 @@
 [Changes][v0.1.0]
 
 
+[v0.16.0]: https://github.com/kylejcaron/coeftable/compare/v0.15.0...v0.16.0
 [v0.15.0]: https://github.com/kylejcaron/coeftable/compare/v0.14.0...v0.15.0
 [v0.14.0]: https://github.com/kylejcaron/coeftable/compare/v0.13.1...v0.14.0
 [v0.13.1]: https://github.com/kylejcaron/coeftable/compare/v0.13.0...v0.13.1
