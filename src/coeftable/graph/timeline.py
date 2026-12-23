@@ -22,6 +22,7 @@ from coeftable._svg_layout import (
     _SEMIBOLD,
     _SLIGHT,
     _clip_label,
+    _mean_width,
     _projector,
     _text_width,
 )
@@ -198,20 +199,26 @@ def _anchor_and_budget(x: float, half: float, low: float, high: float) -> tuple[
     return "middle", 2 * min(x - low, high - x)
 
 
-def _label_anchor_and_text(x: float, label: str, width: int) -> tuple[str, str]:
-    """Choose a text-anchor and (possibly truncated) label for a pin at pixel `x`.
+def _place_event_label(x: float, label: str, width: int) -> tuple[float, str, str]:
+    """Choose the x, the text-anchor and the (possibly truncated) label of a pin at `x`.
 
-    Delegates the anchor/budget choice to `_anchor_and_budget`; see there
-    for how two-sided overflow is resolved. Truncates with an ellipsis when
+    A label that fits centred by its mean width stays centred: when its wide
+    characters would pass an edge, it only moves until it is flush with it.
+    Anchoring it there instead would move it by half its width, into the next label.
+
+    Otherwise delegates the anchor/budget choice to `_anchor_and_budget`; see
+    there for how two-sided overflow is resolved. Truncates with an ellipsis when
     the chosen side still cannot fit the label.
 
-    The pin, its stem, and its dot stay on `x` regardless -- only the text
-    anchor moves.
+    The pin, its stem, and its dot stay on `x` regardless -- only the text moves.
     """
-    half = _text_width(label, _LABEL_FONT_SIZE, gap=_SLIGHT, bold=_BOLD) / 2
+    half = _text_width(label, _LABEL_FONT_SIZE, bold=_BOLD) / 2
     low, high = _LABEL_HALO, width - _LABEL_HALO
+    mean_half = _mean_width(label, _LABEL_FONT_SIZE) / 2
+    if low <= x - mean_half and x + mean_half <= high and 2 * half <= high - low:
+        return min(max(x, low + half), high - half), "middle", label
     anchor, budget = _anchor_and_budget(x, half, low, high)
-    return anchor, _clip_label(label, max(budget, 0.0), _LABEL_FONT_SIZE, bold=_BOLD)
+    return x, anchor, _clip_label(label, max(budget, 0.0), _LABEL_FONT_SIZE, bold=_BOLD)
 
 
 def _min_tick_gap(
@@ -240,12 +247,12 @@ def _min_tick_gap(
     endpoint_labels = (period_label(float(math.ceil(low))), period_label(float(math.floor(high))))
     min_gap_px = 0.0
     for label in endpoint_labels:
-        plain = _text_width(label, _TICK_FONT_SIZE, gap=math.inf)
+        mean = _mean_width(label, _TICK_FONT_SIZE)
         # Wide characters need more only where they would visibly overlap. A label narrow
         # enough to stay centred on the first or last tick takes half its width each way.
         size = _text_width(label, _TICK_FONT_SIZE)
         reach = size if size / 2 <= _INSET else 1.5 * size
-        min_gap_px = max(min_gap_px, 1.5 * plain + _MIN_LABEL_GAP, reach - _SLIGHT)
+        min_gap_px = max(min_gap_px, 1.5 * mean + _MIN_LABEL_GAP, reach - _SLIGHT)
     return min_gap_px * span / plot_width
 
 
@@ -402,9 +409,9 @@ def timeline_strip(
             f'fill="{_esc(event.color)}"/>'
         )
         label = f"{event.label} \u00b7 {period_label(event.at)}"
-        anchor, label = _label_anchor_and_text(x, label, width)
+        text_x, anchor, label = _place_event_label(x, label, width)
         parts.append(
-            f'<text x="{x:.2f}" y="{label_y:.2f}" fill="{_esc(event.color)}" '
+            f'<text x="{text_x:.2f}" y="{label_y:.2f}" fill="{_esc(event.color)}" '
             f'font-size="{_LABEL_FONT_SIZE:.0f}" font-weight="700" text-anchor="{anchor}" '
             f'stroke="{_esc(theme.surface)}" stroke-width="3" '
             f'style="paint-order:stroke">{_esc(label)}</text>'

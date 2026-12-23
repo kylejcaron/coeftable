@@ -158,7 +158,7 @@ def test_strip_keeps_boundary_event_labels_inside_the_declared_width():
 
 
 def test_strip_keeps_wide_text_inside_the_canvas_and_apart():
-    # Widths in the macOS system font: "WWWW" is 36 px at 9px; bold "WW \u00b7 WWWW" 78 px at 10px.
+    # Widths in the macOS system font: "WWWW" is 36 px at 9px; bold "WW \u00b7 WWWW" 71 px at 10px.
     width = 460
     event = TimelineEvent(at=0.55, label="WW", color="#c33", affects=("a",))
     strip = timeline_strip(
@@ -167,11 +167,34 @@ def test_strip_keeps_wide_text_inside_the_canvas_and_apart():
     (fragment,) = _event_label_fragments(strip.svg)
     x, anchor, text = _parse_label_fragment(fragment)
     assert text == "WW \u00b7 WWWW"
-    assert x - {"start": 0, "middle": 78 / 2, "end": 78}[anchor] >= 0
+    assert x - {"start": 0, "middle": 71 / 2, "end": 71}[anchor] >= 0
     ticks = re.findall(r'<text x="([\d.]+)"[^>]*text-anchor="(\w+)">WWWW</text>', strip.svg)
     lefts = [float(x) - {"start": 0, "middle": 18, "end": 36}[anchor] for x, anchor in ticks]
     assert lefts[0] >= 0 and lefts[-1] + 36 <= width
     assert all(b - a >= 36 for a, b in itertools.pairwise(lefts))
+
+
+def test_strip_moves_a_wide_label_no_further_than_the_edge():
+    # Bold at 10px in the macOS system font, "PRICE ROLLOUT \u00b7 WK 1" is 118 px wide and
+    # "EMEA LAUNCH \u00b7 WK 9" 113 px. They share a row, with room for both.
+    events = [
+        TimelineEvent(at=at, label=label, color="#c33", affects=("a",))
+        for at, label in ((1, "PRICE ROLLOUT"), (5, "WOMENS PROMO"), (9, "EMEA LAUNCH"))
+    ]
+    strip = timeline_strip(
+        events,
+        x_domain=(0, 11),
+        width=280,
+        theme=DEFAULT,
+        period_label=lambda index: f"WK {int(index)}",
+    )
+    labels = [_parse_label_fragment(part) for part in _event_label_fragments(strip.svg)]
+    (x1, anchor1, text1), _, (x2, anchor2, text2) = labels
+    assert (text1, text2) == ("PRICE ROLLOUT \u00b7 WK 1", "EMEA LAUNCH \u00b7 WK 9")
+    left1 = x1 - {"start": 0, "middle": 118 / 2, "end": 118}[anchor1]
+    left2 = x2 - {"start": 0, "middle": 113 / 2, "end": 113}[anchor2]
+    assert left1 + 118 <= left2
+    assert left1 >= 0 and left2 + 113 <= 280
 
 
 def test_strip_truncates_a_label_that_cannot_fit_even_edge_anchored():

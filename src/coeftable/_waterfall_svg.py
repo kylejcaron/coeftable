@@ -18,6 +18,7 @@ from coeftable._svg_layout import (
     _axis_projector,
     _clip_label,
     _cut,
+    _mean_width,
     _text_width,
 )
 from coeftable.errors import SpecError
@@ -564,7 +565,7 @@ def _gutter_ticks(
         return _LabelBox(top, end, top, end)
 
     def whole(text: str) -> bool:
-        size = _text_width(text, _TICK_FONT, gap=math.inf)
+        size = _mean_width(text, _TICK_FONT)
         return size <= tick_room + _FIT_SLACK and fits(size + _COLUMN_GAP)
 
     ticks = _ticks(
@@ -577,8 +578,7 @@ def _gutter_ticks(
     )
 
     def widest(kept: list[tuple[float, str]]) -> float:
-        sizes = [_text_width(text, _TICK_FONT, gap=math.inf) for _, text in kept]
-        return max(sizes, default=0.0)
+        return max((_mean_width(text, _TICK_FONT) for _, text in kept), default=0.0)
 
     every = 1
     while widest(ticks[::every]) > tick_room + _FIT_SLACK:
@@ -784,8 +784,7 @@ def _vertical(
     low, high = domain
     project = _axis_projector(domain, bottom, top)
     needed = max(
-        _text_width(_value_text(bar, fmt, level=level, room=0.0), _LABEL_FONT, gap=math.inf)
-        for bar in bars
+        _mean_width(_value_text(bar, fmt, level=level, room=0.0), _LABEL_FONT) for bar in bars
     )
     ticks, gutter = _gutter_ticks(
         domain,

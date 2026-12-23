@@ -35,6 +35,7 @@ from coeftable._svg_layout import (
     _drawn_width,
     _extra_width,
     _legend_places,
+    _mean_width,
     _projector,
     _text_width,
 )
@@ -494,7 +495,7 @@ def _place_tick_label(
     width instead. What wide characters add to that is a few px at most, so for them the
     label only moves until it is flush with the edge.
     """
-    half = _text_width(label, font_size, gap=math.inf) / 2
+    half = _mean_width(label, font_size) / 2
     anchor = "start" if tick_x - half < 0 else "end" if tick_x + half > width else "middle"
     if not _extra_width(label, font_size):
         return tick_x, anchor
@@ -526,7 +527,7 @@ def _tick_label_box(tick_x: float, label: str, width: int) -> _LabelBox:
     """Return the extent of a 9px tick label where `_place_tick_label` puts it."""
     x, anchor = _place_tick_label(tick_x, label, width)
     before = {"start": 0.0, "middle": 0.5, "end": 1.0}[anchor]
-    mean, drawn = _text_width(label, 9.0, gap=math.inf), _text_width(label, 9.0)
+    mean, drawn = _mean_width(label, 9.0), _text_width(label, 9.0)
     left, drawn_left = x - before * mean, x - before * drawn
     return _LabelBox(left, left + mean, drawn_left, drawn_left + drawn)
 
@@ -1608,9 +1609,9 @@ def _sparkline_y_axis_gutter(domains: Iterable[tuple[float, float]], fmt: Format
     """
 
     def reserve(label: str) -> float:
-        plain = _text_width(label, _Y_AXIS_FONT_SIZE, gap=math.inf)
+        mean = _mean_width(label, _Y_AXIS_FONT_SIZE)
         drawn = _drawn_width(label, _Y_AXIS_FONT_SIZE)
-        return drawn if drawn >= plain + _SLIGHT else plain
+        return drawn if drawn >= mean + _SLIGHT else mean
 
     widths = [
         reserve(label)

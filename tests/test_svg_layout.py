@@ -47,6 +47,8 @@ def test_wide_characters_are_counted_at_their_measured_width(text, measured):
         ("300 WAU", 38.0, 0, "300 W\u2026"),
         ("300 WAU", 38.0, 4, "300 WAU"),
         ("12345678", 38.0, 4, "123456\u2026"),
+        # Hangul is narrower than other East Asian letters: this is 41.6px wide.
+        ("\ud55c\uad6d\uc5b4 \uc774\ub984", 42.0, 0, "\ud55c\uad6d\uc5b4 \uc774\ub984"),
         # A shortened label without wide characters is not cut further for its ellipsis.
         ("88888888", 38.0, 0, "888888\u2026"),
     ],

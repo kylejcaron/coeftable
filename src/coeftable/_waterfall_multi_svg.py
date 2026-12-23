@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import colorsys
-import math
 import re
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
@@ -23,6 +22,7 @@ from coeftable._svg_layout import (
     _axis_projector,
     _clip_label,
     _legend_places,
+    _mean_width,
     _text_width,
 )
 from coeftable._waterfall_svg import (
@@ -411,8 +411,7 @@ def _grouped_columns(
             f"at least {_MIN_PLOT_SPAN} are needed"
         )
     needed = max(
-        _text_width(_value_text(bar, fmt, level=False, room=0.0), _COLUMN_FONT, gap=math.inf)
-        for bar in bars
+        _mean_width(_value_text(bar, fmt, level=False, room=0.0), _COLUMN_FONT) for bar in bars
     )
 
     def slot_width(gutter: float) -> float:

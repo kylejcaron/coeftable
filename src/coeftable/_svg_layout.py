@@ -29,7 +29,7 @@ _GLYPH_WIDTHS = {
         ("C&", 0.725),
         ("\u2026", 0.85),
         ("ABKRVXYZ", 0.68),
-        ("0234689PST+$\u00a3\u20ac\u00a5\u20b9\u20bd<=>~#\u2212\u00d7", 0.645),
+        ("034689PST+$\u00a3\u20ac\u00a5\u20b9\u20bd<=>~#\u2212\u00d7", 0.645),
         ("25Ebdgpq", 0.62),
         ("7FLce", 0.58),
         ("Jakvyzsx", 0.55),
@@ -64,9 +64,16 @@ def _glyph_width(char: str) -> float:
     width = _GLYPH_WIDTHS.get(char)
     if width is not None:
         return width
+    if "\uac00" <= char <= "\ud7a3":  # a Hangul syllable
+        return 0.87
     if unicodedata.east_asian_width(char) in "WF":
         return 1.45 if unicodedata.category(char) == "So" else 1.02  # an emoji, or a letter
     return 0.8 if char.isupper() else _CHAR_WIDTH_RATIO
+
+
+def _mean_width(text: str, font_size: float) -> float:
+    """Return the width of `text` in px at the mean width per character."""
+    return len(text) * font_size * _CHAR_WIDTH_RATIO
 
 
 def _drawn_width(text: str, font_size: float, *, bold: float = 0.0) -> float:
@@ -85,8 +92,7 @@ def _extra_width(text: str, font_size: float, *, bold: float = 0.0) -> float:
     """
     if all(char == "\u2026" or _glyph_width(char) < _WIDE for char in text):
         return 0.0
-    plain = len(text) * font_size * _CHAR_WIDTH_RATIO
-    return max(_drawn_width(text, font_size, bold=bold) - plain, 0.0)
+    return max(_drawn_width(text, font_size, bold=bold) - _mean_width(text, font_size), 0.0)
 
 
 def _text_width(text: str, font_size: float, *, gap: float = 0.0, bold: float = 0.0) -> float:
@@ -97,7 +103,7 @@ def _text_width(text: str, font_size: float, *, gap: float = 0.0, bold: float = 
     passes the gap that the text can run into before it is cut or meets its neighbour.
     """
     extra = max(_extra_width(text, font_size, bold=bold) - gap, 0.0)
-    return len(text) * font_size * _CHAR_WIDTH_RATIO + extra
+    return _mean_width(text, font_size) + extra
 
 
 def _cut(text: str, letters: int) -> str:
@@ -115,12 +121,11 @@ def _clip_label(
     At least one character is kept. Wide characters may use a `gap` beside the room, as in
     `_text_width`. The room itself never widens to fit the label.
     """
-    mean = font_size * _CHAR_WIDTH_RATIO
-    letters = min(max(int(max_width / mean), 1), max(len(text), 1))
+    letters = min(max(int(max_width / _mean_width("x", font_size)), 1), max(len(text), 1))
     while letters > 1:
         shown = _cut(text, letters)
         extra = _extra_width(shown, font_size, bold=bold)
-        if not extra or len(shown) * mean + extra <= max_width + gap + _SLIGHT:
+        if not extra or _mean_width(shown, font_size) + extra <= max_width + gap + _SLIGHT:
             break
         letters -= 1
     return _cut(text, letters)

@@ -731,6 +731,20 @@ def test_text_with_wide_characters_is_neither_cut_off_nor_on_other_text(page):
         ).svg
         for width in (120, 420)
     )
+    # The first and last of these share a row and only just fit.
+    events = [
+        TimelineEvent(at=at, label=label, color="#c33", affects=("a",))
+        for at, label in ((1, "PRICE ROLLOUT"), (5, "WOMENS PROMO"), (9, "EMEA LAUNCH"))
+    ]
+    plots.append(
+        timeline_strip(
+            events,
+            x_domain=(0, 11),
+            width=280,
+            theme=DEFAULT,
+            period_label=lambda index: f"WK {index:.0f}",
+        ).svg
+    )
     # The fonts are named because a wider one, such as DejaVu Sans, may be the default.
     fonts = (
         "-apple-system, BlinkMacSystemFont, Arial, 'Liberation Sans'",
