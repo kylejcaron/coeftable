@@ -411,12 +411,15 @@ def _column_labels(
     """Shorten the labels under equal columns to `room`, and more where two overlap.
 
     `room` goes by mean widths. A label that is wider, for its characters, may use what
-    its neighbours leave; of two that overlap, the wider one is shortened first.
+    its neighbours leave; of two that overlap, the wider one is shortened first. The
+    labels on either side of the rule before the last column stay within their columns.
     """
-    shown = [
-        _ColumnText(x, 0, _fit(label, room, gap=2 * min(x, width - x) - room), _is_bold(bar))
-        for bar, x, label in zip(bars, centres, labels, strict=True)
-    ]
+    shown = []
+    for index, (bar, x, label) in enumerate(zip(bars, centres, labels, strict=True)):
+        gap = 2 * min(x, width - x) - room
+        if index >= len(labels) - 2:
+            gap = min(gap, _VALUE_GAP)
+        shown.append(_ColumnText(x, 0, _fit(label, room, gap=gap), _is_bold(bar)))
     for right in range(1, len(shown)):
         pair = shown[right - 1 : right + 1]
         while _overlap(*pair, _LABEL_FONT) > _SLIGHT:

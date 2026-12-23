@@ -38,6 +38,7 @@ from coeftable._waterfall_svg import (
     _INSET,
     _LABEL_FONT,
     _MIN_PLOT_SPAN,
+    _VALUE_GAP,
     _VALUE_HEADROOM,
     _VERTICAL_LABEL_BAND,
     _VERTICAL_PLOT_HEIGHT,
@@ -460,7 +461,8 @@ def _grouped_columns(
         end = centres[following] + offset - thickness / 2
         parts.append(_connector(start, y, end, y, colors[group], _CONNECTOR_OPACITY))
     named = [next(bar for bar in row.bars if bar is not None) for row in rows]
-    labels = _column_labels(named, centres, [row.label for row in rows], column - 4, width)
+    labels = [row.label for row in rows]
+    labels = _column_labels(named, centres, labels, column - _VALUE_GAP, width)
     values: list[_ColumnText] = []
     for row, centre, label, first in zip(rows, centres, labels, named, strict=True):
         for bar, offset, color in zip(row.bars, offsets, colors, strict=True):

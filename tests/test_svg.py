@@ -100,6 +100,8 @@ def test_sparkline_y_axis_formatter_is_independent_of_endpoint_formatter():
         (0, ",", {}, 68.0, 68.4),
         (-1300, "", {}, 68.0, 68.4),
         (-1300, "", {"show_axis": True}, 68.0, 68.4),
+        (100, "\u00c9", {}, 8.5, 8.8),
+        (0, " \u00b5s", {}, 67.6, 67.8),
         # Labels that are not cut stay 3px below the end of their line.
         (99, "", {}, 6.64, 6.64),
         (98, "\u5186", {}, 7.28, 7.28),

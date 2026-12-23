@@ -236,6 +236,26 @@ def test_vertical_draws_wide_values_that_do_not_overlap(values, suffix, width, t
     assert total in _texts(_root(waterfall(steps, fmt=fmt, orientation="vertical", width=width)))
 
 
+@pytest.mark.parametrize("width", [300, 330, 360, 430])
+def test_vertical_labels_do_not_cross_the_rule_before_the_total(width):
+    names, total = ("Traffic", "Returns", "MOBILE WOMENSWEAR"), "MMMM WHOLESALE"
+    steps = [Step(name, 10) for name in names]
+    root = _root(waterfall(steps, total_label=total, orientation="vertical", width=width))
+    rule = max(
+        float(el.attrib["x1"])
+        for el in root.iter()
+        if el.get("stroke") == DEFAULT.rule and el.get("x1") == el.get("x2")
+    )
+    before, after = (
+        (float(el.attrib["x"]), _text_width("".join(el.itertext()), 11.0))
+        for start in ("MO", "MM")
+        for el in root.iter()
+        if el.tag.endswith("}text") and "".join(el.itertext()).startswith(start)
+    )
+    assert before[0] + before[1] / 2 <= rule + 0.5
+    assert after[0] - after[1] / 2 >= rule - 0.5
+
+
 def test_vertical_keeps_a_wide_total_inside_the_canvas():
     # At 11px in the macOS system font the bold "+889\u4e07\u5186" is 51 px wide.
     steps = [Step("Traffic", 888), Step("Price", 1)]
