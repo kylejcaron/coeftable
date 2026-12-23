@@ -90,6 +90,61 @@ def test_sparkline_y_axis_formatter_is_independent_of_endpoint_formatter():
 
 
 @pytest.mark.parametrize(
+    ("last", "suffix", "options", "low", "high"),
+    [
+        # Drawn at 9px, digits rise 6.5px above the baseline and a comma falls 1.6px below.
+        (100, "", {}, 6.5, 7.0),
+        (1300, "", {}, 6.5, 7.0),
+        (100, "\u5186", {}, 7.0, 7.2),
+        (100, "\u4ef6", {}, 7.4, 7.5),
+        (0, ",", {}, 68.0, 68.4),
+        (-1300, "", {}, 68.0, 68.4),
+        (-1300, "", {"show_axis": True}, 68.0, 68.4),
+        # Labels that are not cut stay 3px below the end of their line.
+        (99, "", {}, 6.64, 6.64),
+        (98, "\u5186", {}, 7.28, 7.28),
+        (2, "", {}, 68.72, 68.72),
+        (0, ",", {"show_axis": True}, 70.0, 70.0),
+    ],
+)
+def test_sparkline_endpoint_label_is_not_cut_at_the_top_or_bottom(
+    last, suffix, options, low, high
+):
+    svg = sparkline_bar(
+        range(3),
+        [40, 60, last],
+        domain=(0, 100),
+        height=70,
+        fmt=lambda value: f"{value:,.0f}{suffix}",
+        **options,
+    )
+    assert low <= _endpoint_y(svg, f"{last:,}{suffix}") <= high
+
+
+def test_sparkline_endpoint_label_may_reach_past_the_plot_under_a_legend():
+    traces = [
+        Trace(range(3), values, values, values, color, False, name)
+        for values, color, name in (
+            ([40, 60, 100], "#c33", "north"),
+            ([9, 9, 50], "#36c", "south"),
+        )
+    ]
+    with_legend, without = (
+        sparkline_multi(
+            traces, domain=(0, 100), height=70, fmt=Number(decimals=0), show_axis=show_axis
+        )
+        for show_axis in (True, False)
+    )
+    assert _endpoint_y(with_legend, "100") == 6.0
+    assert _endpoint_y(without, "100") >= 6.5
+
+
+def _endpoint_y(svg, text):
+    (y,) = re.findall(rf'y="([-\d.]+)"[^>]*text-anchor="end">{re.escape(text)}</text>', svg)
+    return float(y)
+
+
+@pytest.mark.parametrize(
     ("top", "fmt", "measured"),
     # Widths at 9px in the macOS system font. Labels of digits alone can be wide as well.
     [

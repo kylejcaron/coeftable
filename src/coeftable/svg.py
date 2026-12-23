@@ -34,6 +34,7 @@ from coeftable._svg_layout import (
     _clip_label,
     _drawn_width,
     _extra_width,
+    _keep_inside,
     _legend_places,
     _mean_width,
     _projector,
@@ -1917,14 +1918,25 @@ def _draw_sparkline(
             parts.extend(real)
             spans.extend(run_spans)
 
+    names = (
+        _line_names([(trace, bool(line_runs)) for trace, _, line_runs in per_trace], name)
+        if show_axis and any_runs
+        else []
+    )
+    # An unclipped plot has its x-axis below it, and any legend above it, on the same
+    # canvas, so an endpoint label may reach past the plot there.
+    clipped = bool(ghost_parts) or not show_axis
+    label_top = 0.0 if clipped or not names else -math.inf
+    label_bottom = height if clipped else math.inf
     for trace, _, line_runs in per_trace:
         if line_runs and show_endpoint:
             _, ey = line_runs[-1][-1]
             ey_px = project_y(_clamp(ey, low, high))
             # 4px of the reserve keep the label clear of the plot.
             label = _clip_label(fmt(ey), max(endpoint_width - 4, 4), 9.0, gap=4)
+            label_y = _keep_inside(ey_px + 3, label, 9.0, top=label_top, bottom=label_bottom)
             parts.append(
-                f'<text x="{right_edge}" y="{ey_px + 3:.2f}" fill="{_attr(trace.color)}" '
+                f'<text x="{right_edge}" y="{label_y:.2f}" fill="{_attr(trace.color)}" '
                 f'font-size="9" text-anchor="end">{_esc(label)}</text>'
             )
 
@@ -1968,7 +1980,7 @@ def _draw_sparkline(
     if show_axis and any_runs:
         content, canvas_height, canvas_top = _add_axis_and_legend(
             content,
-            _line_names([(trace, bool(line_runs)) for trace, _, line_runs in per_trace], name),
+            names,
             clip=bool(ghost_parts),
             x_domain=x_domain,
             axis_fmt=axis_fmt,

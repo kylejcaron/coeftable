@@ -39,6 +39,18 @@ _GLYPH_WIDTHS = {
     )
     for char in chars
 }
+# How far characters reach above and below the baseline, as fractions of font size, where
+# that is not as far as a digit or, for East Asian text, as most of its letters.
+_GLYPH_REACH = {
+    char: reach
+    for chars, reach in (
+        ("gjpqy()[]{}|/\\@_", (0.75, 0.21)),
+        (",;", (0.73, 0.18)),
+        ("Q", (0.73, 0.1)),
+        ("$\u5186\u4e07\u5143\u6708\u65e5", (0.79, 0.1)),
+    )
+    for char in chars
+}
 # From this width on, a character is clearly wider than the mean.
 _WIDE = 0.66
 # How much wider glyphs of weight 600 and 700 are.
@@ -104,6 +116,23 @@ def _text_width(text: str, font_size: float, *, gap: float = 0.0, bold: float = 
     """
     extra = max(_extra_width(text, font_size, bold=bold) - gap, 0.0)
     return _mean_width(text, font_size) + extra
+
+
+def _glyph_reach(char: str) -> tuple[float, float]:
+    """Return how far `char` reaches above and below its baseline, over font size."""
+    wide = unicodedata.east_asian_width(char) in "WF"
+    return _GLYPH_REACH.get(char, (0.83, 0.1) if wide else (0.73, 0.02))
+
+
+def _keep_inside(y: float, text: str, font_size: float, *, top: float, bottom: float) -> float:
+    """Return the baseline nearest to `y` at which no letter of `text` is cut at an edge.
+
+    It depends on the letters, so that text which is whole already does not move.
+    """
+    reaches = [_glyph_reach(char) for char in text]
+    rise = max((up for up, _ in reaches), default=0.0)
+    fall = max((down for _, down in reaches), default=0.0)
+    return max(top + rise * font_size, min(y, bottom - fall * font_size))
 
 
 def _cut(text: str, letters: int) -> str:
